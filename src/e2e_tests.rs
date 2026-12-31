@@ -1032,3 +1032,200 @@ async fn clips_are_cut_and_converted() {
         .collect();
     assert!(left.is_empty(), "{left:?}");
 }
+
+/// Serves fixed answers over HTTP and records the requests. The key is the start of the path,
+/// which begins with the original host; see `Web::reroute`.
+async fn http(answers: Vec<(&'static str, u16, Vec<u8>)>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let log = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+    let (requests, answers) = (log.clone(), std::sync::Arc::new(answers));
+    tokio::spawn(async move {
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let (requests, answers) = (requests.clone(), answers.clone());
+            tokio::spawn(async move {
+                let (mut buf, mut chunk) = (vec![], [0u8; 65536]);
+                let head = loop {
+                    let n = sock.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break i + 4;
+                    }
+                };
+                let text = String::from_utf8_lossy(&buf[..head]).to_lowercase();
+                let length = text.lines().find_map(|l| l.strip_prefix("content-length: ")?.trim().parse().ok());
+                while buf.len() < head + length.unwrap_or(0) {
+                    let n = sock.read(&mut chunk).await.unwrap();
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                let request = String::from_utf8_lossy(&buf).into_owned();
+                let path = request.split_whitespace().nth(1).unwrap()[1..].to_string();
+                requests.lock().unwrap().push(request);
+                let (status, body) = answers
+                    .iter()
+                    .find(|a| path.starts_with(a.0))
+                    .map_or((404, &b"{}"[..]), |a| (a.1, &a.2[..]));
+                let kind = if path.ends_with(".mp4") { "video/mp4" } else { "application/json" };
+                let head = format!(
+                    "HTTP/1.1 {status} X\r\ncontent-type: {kind}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = sock.write_all(head.as_bytes()).await;
+                let _ = sock.write_all(body).await;
+            });
+        }
+    });
+    (address, log)
+}
+
+/// Waits for the final answer of a command that first shows a placeholder.
+async fn last_edit(s: &Server, id: i32, text: &str, want: &str) -> String {
+    s.full(message(id, ME, false, text));
+    s.until(text, |w| w.edits.last().is_some_and(|e| e.contains(want))).await;
+    s.world.lock().unwrap().edits.last().unwrap().clone()
+}
+
+#[tokio::test]
+async fn weather_wiki_currency_and_paste() {
+    let s = start().await;
+    let json = |v: serde_json::Value| serde_json::to_vec(&v).unwrap();
+    let (address, log) = http(vec![
+        ("geocoding-api.open-meteo.com/v1/search", 200, json(serde_json::json!({"results": [
+            {"name": "Bandung", "admin1": "Jawa Barat", "country": "Indonesia", "latitude": -6.9, "longitude": 107.6}]}))),
+        ("api.open-meteo.com/v1/forecast", 200, json(serde_json::json!({
+            "current": {"temperature_2m": 23.6, "relative_humidity_2m": 80, "apparent_temperature": 25.1,
+                "weather_code": 63, "wind_speed_10m": 7.2},
+            "daily": {"time": ["2026-12-31", "2027-01-01", "2027-01-02", "2027-01-03"],
+                "weather_code": [63, 0, 95, 3], "temperature_2m_max": [27, 28.4, 26, 27],
+                "temperature_2m_min": [19, 18.6, 19, 19], "precipitation_probability_max": [90, 10, 85, 40]}}))),
+        ("en.wikipedia.org/w/api.php", 200, json(serde_json::json!({"query": {"pages": [
+            {"title": "Rust", "extract": "Rust is a <language>.", "fullurl": "https://en.wikipedia.org/wiki/Rust"}]}}))),
+        ("api.frankfurter.dev/v2/rate/USD/IDR", 200, json(serde_json::json!({"date": "2026-12-31", "rate": 16500.5}))),
+        ("api.frankfurter.dev/v2/rate/USD/ABC", 422, json(serde_json::json!({"status": 422, "message": "invalid currency: ABC"}))),
+        ("paste.rs/", 201, b"https://paste.rs/abc\n".to_vec()),
+    ]).await;
+    *s.app.web.reroute.lock().unwrap() = Some(address);
+
+    let t = last_edit(&s, 1, ".cuaca bandung & kota", "Bandung").await;
+    assert!(t.contains("Bandung, Jawa Barat, Indonesia") && t.contains("🌧 Hujan") && t.contains("24°C"), "{t}");
+    assert!(t.contains("jumat: ☀️ Cerah 19–28°C, hujan 10%"), "{t}");
+    assert!(log.lock().unwrap()[0].contains("name=bandung+%26+kota"));
+    let t = last_edit(&s, 2, ".wiki en rust", "Rust is a <language>.").await;
+    assert!(t.contains("Baca selengkapnya"));
+    last_edit(&s, 3, ".kurs 100 usd ke idr", "100,00 USD = 1.650.050,00 IDR").await;
+    last_edit(&s, 4, ".kurs usd abc", "invalid currency: ABC").await;
+    last_edit(&s, 5, ".kurs usd ../", "tiga huruf").await;
+    last_edit(&s, 6, ".paste rahasia\nbaris dua", "https://paste.rs/abc").await;
+    assert!(log.lock().unwrap().last().unwrap().ends_with("rahasia\nbaris dua"));
+}
+
+#[tokio::test]
+async fn web_downloads() {
+    let s = start().await;
+    let (address, _) = http(vec![("contoh.com/a", 200, b"isi".to_vec())]).await;
+    *s.app.web.reroute.lock().unwrap() = Some(address);
+    last_edit(&s, 1, ".web https://contoh.com/a%20b.txt", "Kirim ke sini").await;
+    let dir = s.app.config.downloads_dir();
+    assert_eq!(std::fs::read(dir.join("a b.txt")).unwrap(), b"isi");
+    last_edit(&s, 2, ".web https://contoh.com/tidakada", "404").await;
+    last_edit(&s, 3, ".web file:///etc/passwd", "hanya alamat http").await;
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no leftovers");
+}
+
+#[tokio::test]
+async fn questions_go_to_the_model() {
+    let s = start().await;
+    let answer = serde_json::json!({"choices": [{"message": {"content": "**Empat**, yaitu `2+2`"}}]});
+    let (address, log) = http(vec![("ai.contoh/v1/chat/completions", 200, serde_json::to_vec(&answer).unwrap())]).await;
+    *s.app.web.reroute.lock().unwrap() = Some(address);
+    s.full(message(1, ME, false, "dua tambah dua"));
+    s.full(replying(message(2, ME, false, ".ai berapa?"), 1));
+    s.until("answer", |w| w.edits.last().is_some_and(|e| e.contains("❓ berapa?\n\n🤖 Empat, yaitu 2+2"))).await;
+    let r = log.lock().unwrap()[0].clone();
+    assert!(r.contains("authorization: Bearer kunci") && r.contains("dua tambah dua") && r.contains("\"model\":\"m\""), "{r}");
+}
+
+#[tokio::test]
+async fn feeds_post_new_entries_once() {
+    let s = start().await;
+    let feed = |n: u32| {
+        let items: String = (1..=n).rev()
+            .map(|i| format!("<item><title>Artikel {i}</title><link>https://a.b/{i}</link><guid>{i}</guid></item>"))
+            .collect();
+        format!("<rss version=\"2.0\"><channel><title>Kabar</title>{items}</channel></rss>").into_bytes()
+    };
+    let (address, _) = http(vec![("a.b/feed", 200, feed(2))]).await;
+    *s.app.web.reroute.lock().unwrap() = Some(address);
+    in_group_command(&s, 1, ".rss https://a.b/feed").await;
+    s.until("added", |w| w.edits.last().is_some_and(|e| e.contains("Terbaru: Artikel 2"))).await;
+
+    let (address, _) = http(vec![("a.b/feed", 200, feed(12))]).await;
+    *s.app.web.reroute.lock().unwrap() = Some(address);
+    let due = |s: &Server| s.app.store.update("rss", "1", |v: &mut serde_json::Value| v["next"] = 0.into()).unwrap();
+    due(&s);
+    crate::dispatch::tick(&s.app).await;
+    s.until("posts", |w| w.sent.len() == 5).await;
+    let posts = s.sent_to(GROUP);
+    assert!(posts[0].contains("Artikel 8") && posts[4].contains("Artikel 12"), "{posts:?}");
+    s.settle().await;
+    due(&s);
+    crate::dispatch::tick(&s.app).await;
+    s.settle().await;
+    assert_eq!(s.sent_to(GROUP).len(), 5);
+}
+
+/// With the real yt-dlp, whose generic extractor takes a plain video file from our server.
+#[tokio::test]
+async fn ytdlp_downloads_video_and_sound() {
+    use grammers_client::tl::enums::DocumentAttribute as A;
+    let have = std::process::Command::new("yt-dlp").arg("--version").output().is_ok();
+    let Some(file) = clip().filter(|_| have) else {
+        eprintln!("yt-dlp or ffmpeg missing, skipped");
+        return;
+    };
+    let s = start().await;
+    let (address, log) = http(vec![("klip.mp4", 200, file)]).await;
+    // A cookies.txt with a login for our server.
+    let jar = "# Netscape HTTP Cookie File\r\n127.0.0.1\tFALSE\t/\tFALSE\t2000000000\tsid\trahasia\r\n";
+    s.world.lock().unwrap().file = jar.as_bytes().to_vec();
+    let mut m = message(10, ME, false, "");
+    m.media = Some(document(1, "text/plain", jar.len(), vec![]));
+    s.full(m);
+    s.full(replying(message(11, ME, false, ".ytcookies"), 10));
+    s.until("only known sites", |w| w.edits.last().is_some_and(|e| e.contains("tidak ada cookie YouTube"))).await;
+    s.full(replying(message(12, ME, false, ".ytcookies semua"), 10));
+    s.until("stored", |w| w.edits.last().is_some_and(|e| e.contains("127.0.0.1 (1)"))).await;
+    assert!(s.world.lock().unwrap().deleted.contains(&10));
+    let stored = s.app.config.cookies_file();
+    last_edit(&s, 13, &format!(".ul {}", stored.display()), "tidak boleh dikirim").await;
+    s.full(message(1, ME, false, &format!(".yt 480 http://{address}/klip.mp4")));
+    s.until_slow("video", |w| w.media.len() == 1).await;
+    assert!(log.lock().unwrap().iter().any(|r| r.to_lowercase().contains("cookie: sid=rahasia")));
+    s.full(message(2, ME, false, &format!(".song http://{address}/klip.mp4")));
+    s.until_slow("song", |w| w.media.len() == 2).await;
+    {
+        let w = s.world.lock().unwrap();
+        assert!(w.media[0].attributes.iter().any(|a| matches!(a, A::Video(v) if v.w == 641)));
+        assert!(w.media[0].thumb.is_some());
+        assert_eq!(w.media[1].mime, "audio/mpeg");
+        assert!(w.media[1].attributes.iter().any(|a| matches!(a, A::Audio(x) if x.title.as_deref() == Some("klip"))));
+        assert!(w.sent[0].1.contains("klip"));
+    }
+    last_edit(&s, 3, &format!(".yt http://{address}/hilang.mp4"), "404").await;
+}
+
+#[tokio::test]
+async fn saved_messages_keep_their_characters() {
+    let s = start().await;
+    s.full(message(1, ME, false, "if a < b && c > d { <b>x</b> }"));
+    s.full(replying(message(2, ME, false, ".save kode"), 1));
+    s.until("saved", |w| !w.edits.is_empty()).await;
+    s.short(3, BUDI, true, "#kode");
+    s.until("sent", |w| !w.sent.is_empty()).await;
+    assert_eq!(s.sent_to(BUDI)[0], format!("{MARK}if a < b && c > d {{ <b>x</b> }}"));
+}

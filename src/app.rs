@@ -21,6 +21,7 @@ use crate::session::FileSession;
 use crate::store::Store;
 use crate::tasks::Tasks;
 use crate::ui::View;
+use crate::web::Web;
 
 /// Invisible WORD JOINER put in front of everything the bot sends by itself.
 ///
@@ -59,6 +60,7 @@ pub struct App {
     pub control: mpsc::Sender<Control>,
     users: Mutex<HashMap<PeerId, (User, Instant)>>,
     pub tasks: Tasks,
+    pub web: Web,
     pub cache: Cache,
     zone: jiff::tz::TimeZone,
     pub assistant: OnceLock<Arc<Assistant>>,
@@ -80,6 +82,7 @@ impl App {
     ) -> Result<Self> {
         let store = Arc::new(Store::open(config.store_file())?);
         let zone = config.zone()?;
+        let web = Web::new(config.web_proxy.as_deref())?;
         Ok(Self {
             client,
             session,
@@ -92,6 +95,7 @@ impl App {
             control,
             users: Mutex::default(),
             tasks: Tasks::default(),
+            web,
             cache: Cache::default(),
             zone,
             ran: Mutex::default(),

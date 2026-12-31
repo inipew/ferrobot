@@ -1,0 +1,96 @@
+use grammers_client::tl::enums::MessageEntity as E;
+
+use crate::util::esc;
+
+/// Tags for one entity; `None` for kinds that Telegram recognizes by itself or that HTML cannot
+/// express here.
+fn tags(e: &E) -> Option<(String, &'static str)> {
+    let simple = |open: &str, close| Some((open.to_string(), close));
+    match e {
+        E::Bold(_) => simple("<b>", "</b>"),
+        E::Italic(_) => simple("<i>", "</i>"),
+        E::Underline(_) => simple("<u>", "</u>"),
+        E::Strike(_) => simple("<s>", "</s>"),
+        E::Code(_) => simple("<code>", "</code>"),
+        E::Pre(p) if p.language.is_empty() => simple("<pre>", "</pre>"),
+        E::Pre(p) => Some((
+            format!("<pre><code class=\"language-{}\">", esc(&p.language)),
+            "</code></pre>",
+        )),
+        E::Blockquote(q) if q.collapsed => simple("<blockquote expandable>", "</blockquote>"),
+        E::Blockquote(_) => simple("<blockquote>", "</blockquote>"),
+        E::TextUrl(u) => Some((format!("<a href=\"{}\">", esc(&u.url)), "</a>")),
+        E::MentionName(m) => Some((format!("<a href=\"tg://user?id={}\">", m.user_id), "</a>")),
+        _ => None,
+    }
+}
+
+/// Text and formatting of a message as HTML. The one in grammers does not escape the text, so
+/// `a < b` or a literal `<b>` would come back as something else.
+pub fn to_html(text: &str, entities: &[E]) -> String {
+    let mut spans: Vec<_> = entities
+        .iter()
+        .filter(|e| e.length() > 0)
+        .filter_map(|e| tags(e).map(|t| (e.offset(), e.offset() + e.length(), t)))
+        .collect();
+    // Longer ones outside.
+    spans.sort_by_key(|(from, to, _)| (*from, -*to));
+    let mut out = String::with_capacity(text.len());
+    let mut open: Vec<usize> = vec![];
+    let mut at = 0;
+    for c in text.chars().map(Some).chain([None]) {
+        let end = c.is_none();
+        let wanted: Vec<usize> = (0..spans.len())
+            .filter(|i| !end && spans[*i].0 <= at && at < spans[*i].1)
+            .collect();
+        if wanted != open {
+            // Closed down to what stays the same, so that tags are always properly nested.
+            let same = open.iter().zip(&wanted).take_while(|(a, b)| a == b).count();
+            open.drain(same..).rev().for_each(|i| out.push_str(spans[i].2.1));
+            wanted[same..].iter().for_each(|i| out.push_str(&spans[*i].2.0));
+            open = wanted;
+        }
+        if let Some(c) = c {
+            match c {
+                '&' => out.push_str("&amp;"),
+                '<' => out.push_str("&lt;"),
+                '>' => out.push_str("&gt;"),
+                c => out.push(c),
+            }
+            at += c.len_utf16() as i32;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grammers_client::parsers::parse_html_message;
+
+    fn back(html: &str) -> String {
+        let (text, entities) = parse_html_message(html);
+        to_html(&text, &entities)
+    }
+
+    #[test]
+    fn round_trips() {
+        for s in [
+            "biasa &lt;b&gt; 1 &lt; 2 &amp; 3",
+            "<b>a<i>b</i></b>c 😀 <u>d</u>",
+            "<a href=\"https://a.b/?x=1&amp;y=2\">t</a>",
+            "<pre><code class=\"language-rust\">1 &lt; 2</code></pre>",
+            "<blockquote>x\ny</blockquote>",
+        ] {
+            assert_eq!(back(s), s);
+        }
+    }
+
+    #[test]
+    fn overlapping_entities_stay_nested() {
+        use grammers_client::tl::types::{MessageEntityBold, MessageEntityItalic};
+        let b = MessageEntityBold { offset: 0, length: 4 }.into();
+        let i = MessageEntityItalic { offset: 2, length: 4 }.into();
+        assert_eq!(to_html("abcdef", &[b, i]), "<b>ab<i>cd</i></b><i>ef</i>");
+    }
+}

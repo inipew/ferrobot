@@ -4,7 +4,7 @@ use grammers_client::message::InputMessage;
 
 use crate::app::guard;
 use crate::cmd;
-use crate::ctx::{Ctx, split_first};
+use crate::ctx::{Ctx, html_of, split_first};
 use crate::plugin::{Command, Event, Flow, Plugin};
 use crate::ui::{Text, code};
 use crate::util::esc;
@@ -73,7 +73,7 @@ impl Plugin for Snips {
         {
             return Ok(Flow::Continue);
         }
-        if let Some(html) = expand(&m.html_text(), |n| ev.app.store.get(NS, n)) {
+        if let Some(html) = expand(&html_of(m), |n| ev.app.store.get(NS, n)) {
             // Guarded: a saved text must not turn the message into a command.
             m.edit(InputMessage::new().html(guard(&html, ev.app.config.prefix))).await?;
         }
@@ -92,7 +92,7 @@ async fn snip(c: &Ctx) -> Result<()> {
         bail!("nama hanya boleh huruf, angka dan _");
     }
     let html = match c.reply().await? {
-        Some(r) if text.is_empty() => r.html_text(),
+        Some(r) if text.is_empty() => html_of(&r),
         _ => esc(text),
     };
     if html.is_empty() {

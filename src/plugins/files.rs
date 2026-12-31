@@ -19,7 +19,7 @@ use crate::plugin::{Command, Plugin};
 use crate::util::{esc, fmt_bytes, safe_file_name};
 
 /// Slow enough to stay clear of the edit flood limit.
-const PROGRESS_EVERY: Duration = Duration::from_secs(5);
+pub const PROGRESS_EVERY: Duration = Duration::from_secs(5);
 
 pub struct Files;
 
@@ -51,7 +51,7 @@ pub fn describe(media: &Media, msg_id: i32) -> Option<(String, Option<u64>)> {
 }
 
 /// First free name among `a.txt`, `a (1).txt`, `a (2).txt`...
-fn free_path(dir: &Path, name: &str) -> PathBuf {
+pub fn free_path(dir: &Path, name: &str) -> PathBuf {
     let p = Path::new(name);
     let stem = p.file_stem().unwrap_or_default().to_string_lossy();
     let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
@@ -63,7 +63,7 @@ fn free_path(dir: &Path, name: &str) -> PathBuf {
 }
 
 /// A download in progress; the unfinished file disappears if it does not get its final name.
-struct Part(PathBuf);
+pub struct Part(pub PathBuf);
 
 impl Drop for Part {
     fn drop(&mut self) {
@@ -72,7 +72,7 @@ impl Drop for Part {
 }
 
 /// `⬇️ name`, amount, share and speed.
-fn progress(icon: &str, name: &str, done: u64, total: Option<u64>, since: Instant) -> String {
+pub fn progress(icon: &str, name: &str, done: u64, total: Option<u64>, since: Instant) -> String {
     let speed = fmt_bytes((done as f64 / since.elapsed().as_secs_f64().max(0.001)) as u64);
     let of = total
         .map(|t| format!(" / {} ({}%)", fmt_bytes(t), done.min(t) * 100 / t.max(1)))
@@ -228,12 +228,12 @@ async fn ul(c: &Ctx) -> Result<()> {
     if !meta.is_file() {
         bail!("itu bukan file");
     }
-    // The session file is a full login to the account.
+    // These are full logins, to this account and to others.
     let real = tokio::fs::canonicalize(path).await?;
-    if let Ok(session) = tokio::fs::canonicalize(c.app.config.session_file()).await
-        && real == session
-    {
-        bail!("file session tidak boleh dikirim: isinya akses penuh ke akunmu");
+    for secret in [c.app.config.session_file(), c.app.config.cookies_file()] {
+        if tokio::fs::canonicalize(secret).await.is_ok_and(|s| s == real) {
+            bail!("file itu tidak boleh dikirim: isinya akses penuh ke akunmu");
+        }
     }
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let up = upload(c, path, &name).await?;

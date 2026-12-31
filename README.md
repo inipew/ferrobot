@@ -1,7 +1,8 @@
 # 🦀 Ferrobot
 
 Userbot Telegram dengan Rust murni, langsung di atas MTProto lewat
-[grammers](https://crates.io/crates/grammers-client). Tanpa TDLib, Python, SQLite atau kode C lain.
+[grammers](https://crates.io/crates/grammers-client). Tanpa TDLib, SQLite atau OpenSSL; satu-satunya kode
+C/assembly ada di `ring`, untuk HTTPS.
 
 ## Mulai
 
@@ -54,6 +55,10 @@ Tanpa bot, semua tetap jalan sebagai teks. Tombol hanya bereaksi ke akunmu.
 | clips | `trim` `compress` `audio` `voice` `gif` `bulat` `frame` `mediainfo` |
 | stickers | `kang` `kangpack` `unkang` `setemoji` `pack` `getsticker` |
 | files | `dl` `ul` `ls` |
+| internet | `cuaca` `wiki` `kurs` `paste` `web` |
+| ytdlp | `yt` `song` `yts` `ytcookies` |
+| feeds | `rss` `feeds` `unrss` |
+| ai | `ai` |
 | misc | `id` `whois` `chatinfo` `tr` `react` `fsave` |
 | scripts | `eval` `install` `uninstall` `reload` |
 | shell | `sh` (mati secara default) |
@@ -158,6 +163,39 @@ Emoji berwarna dan huruf seperti Arab atau Mandarin di `.q` memakai font mesin. 
 `apt install fonts-noto-color-emoji fonts-noto-core fonts-noto-cjk`. Tanpa itu emoji tampil hitam-putih dan huruf-huruf tersebut kosong.
 Font bawaan di `assets/` (Open Sans, Noto Emoji) berlisensi OFL.
 
+## Internet
+
+- `.cuaca bandung`, `.wiki en rust`, `.kurs 100 usd idr`: tanpa API key (Open-Meteo, Wikipedia,
+  Frankfurter)
+- `.paste`: ke paste.rs. **Siapa pun yang punya link bisa membacanya.**
+- `.web https://…/file.zip`: unduh ke folder downloads, lalu `.ul` untuk mengirim
+- `.rss https://…/feed` di chat tujuan: artikel baru dikirim ke sana, dicek tiap 15 menit
+- `.ai`: isi bagian `[ai]` di config dengan layanan yang kompatibel dengan API OpenAI, atau model lokal.
+  Pertanyaan dan pesan yang di-reply dikirim ke layanan itu.
+- `web_proxy` mengarahkan semua ini lewat proxy. `proxy` tetap khusus Telegram.
+
+### yt-dlp
+
+`.yt <link atau judul>`, `.yt 480 …`, `.song …`, `.yts <judul>`. Yang dibutuhkan di mesin bot:
+
+```sh
+pip install -U "yt-dlp[default]"   # perbarui rutin, YouTube sering berubah
+# ffmpeg, dan Deno 2.3+ atau Node 22+ untuk YouTube
+```
+
+**Cookies**, kalau situsnya minta login:
+
+1. Pakai **akun Google cadangan**. Menurut dokumentasi yt-dlp, akun yang dipakai bisa diblokir YouTube.
+2. Buka jendela incognito, login ke YouTube, lalu buka `youtube.com/robots.txt` di tab yang sama. Tidak
+   boleh ada tab incognito lain.
+3. Ekspor cookies `youtube.com` ke `cookies.txt` dengan ekstensi "Get cookies.txt LOCALLY" (Chrome) atau
+   "cookies.txt" (Firefox). Hindari "Get cookies.txt" tanpa LOCALLY, yang pernah dilaporkan sebagai malware.
+4. Tutup jendela incognito itu, supaya cookies-nya tidak diganti YouTube.
+5. Salin filenya ke `data/ytdlp-cookies.txt` di mesin bot. Atau kirim ke Saved Messages lalu reply
+   `.ytcookies`; bot menghapus pesannya setelah tersimpan.
+
+File itu setara dengan password: siapa pun yang memegangnya bisa masuk ke akun tersebut.
+
 ## Plugin tanpa compile ulang
 
 Taruh file [Rhai](https://rhai.rs/book/) di `data/scripts/`, lalu `.reload`. Atau kirim filenya ke
@@ -242,7 +280,8 @@ enkripsi MTProto sungguhan lewat koneksi lokal.
 
 ## Keamanan
 
-- `data/session.json` adalah akses penuh ke akunmu. Jangan dibagikan atau di-commit.
+- `data/session.json` dan `data/ytdlp-cookies.txt` adalah akses penuh ke akunmu. Jangan dibagikan atau
+  di-commit.
 - `enable_shell = true` berarti siapa pun yang menguasai akun Telegram-mu bisa menjalankan perintah
   di mesin ini.
 - Sudo user bisa memakai command moderasi di semua grup tempat kamu admin. Mereka tidak bisa memakai
@@ -256,5 +295,5 @@ enkripsi MTProto sungguhan lewat koneksi lokal.
 itu, login sekali sebagai user tersebut, lalu pasang `deploy/ferrobot.service`.
 
 **Android (aarch64)**: workflow `.github/workflows/build.yml` menghasilkan binary
-`aarch64-linux-android`. NDK hanya dipakai sebagai linker. Untuk proxy, pakai alamat IP, bukan domain,
+`aarch64-linux-android`. NDK dipakai sebagai linker dan untuk mengompilasi `ring`. Untuk proxy, pakai alamat IP, bukan domain,
 karena Android tidak punya `/etc/resolv.conf`.

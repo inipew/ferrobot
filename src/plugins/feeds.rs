@@ -1,0 +1,233 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use anyhow::{Context, Result, bail};
+use async_trait::async_trait;
+use grammers_session::types::PeerRef;
+use serde::{Deserialize, Serialize};
+use tracing::{info, warn};
+
+use crate::app::App;
+use crate::cmd;
+use crate::ctx::{Ctx, peer_name, split_first, topic_of};
+use crate::plugin::{Command, Plugin};
+use crate::ui::{Text, b, link, truncate};
+use crate::util::esc;
+
+const NS: &str = "rss";
+const EVERY: i64 = 15 * 60;
+/// New entries posted at once; a site that republishes its archive must not flood a chat.
+const AT_ONCE: usize = 5;
+const REMEMBER: usize = 300;
+/// Failures in a row before the owner hears about it.
+const COMPLAIN: u32 = 8;
+
+#[derive(Default)]
+pub struct Feeds {
+    busy: Arc<AtomicBool>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct Feed {
+    chat: PeerRef,
+    chat_title: String,
+    topic: Option<i32>,
+    url: String,
+    title: String,
+    /// IDs of entries that need no post any more, newest last.
+    seen: Vec<String>,
+    next: i64,
+    failures: u32,
+}
+
+#[derive(Debug, PartialEq)]
+struct Entry {
+    id: String,
+    title: String,
+    url: Option<String>,
+}
+
+/// Title and entries, oldest first.
+fn parse(bytes: &[u8]) -> Result<(String, Vec<Entry>)> {
+    let f = feed_rs::parser::parse(bytes).ok().context("alamat itu bukan feed RSS atau Atom")?;
+    let title = f.title.map(|t| t.content).unwrap_or_else(|| "Tanpa judul".into());
+    let entries = f.entries.into_iter().map(|e| Entry {
+        title: e.title.map(|t| t.content).unwrap_or_else(|| "Tanpa judul".into()),
+        url: e.links.into_iter().map(|l| l.href).find(|u| u.starts_with("http")),
+        id: e.id,
+    });
+    let mut entries: Vec<_> = entries.collect();
+    entries.reverse();
+    Ok((title.trim().to_string(), entries))
+}
+
+/// Entries not seen before, which are then marked as seen.
+fn fresh(seen: &mut Vec<String>, entries: Vec<Entry>) -> Vec<Entry> {
+    let new: Vec<_> = entries.into_iter().filter(|e| !seen.contains(&e.id)).collect();
+    seen.extend(new.iter().map(|e| e.id.clone()));
+    if seen.len() > REMEMBER {
+        seen.drain(..seen.len() - REMEMBER);
+    }
+    new
+}
+
+async fn check(app: &App, f: &mut Feed) -> Result<()> {
+    let (_, entries) = parse(&app.web.bytes(&f.url).await?)?;
+    let new = fresh(&mut f.seen, entries);
+    // The newest ones, if there are too many.
+    for e in new.iter().skip(new.len().saturating_sub(AT_ONCE)) {
+        let title = truncate(&e.title, 300);
+        let text = Text::new().line(format!("📰 {}", f.title));
+        let text = match &e.url {
+            Some(u) => text.line(b(link(title, u))),
+            None => text.line(b(title)),
+        };
+        app.send(f.chat, f.topic, &text.html(), None).await?;
+    }
+    Ok(())
+}
+
+async fn round(app: &App) -> Result<()> {
+    let now = app.now().timestamp().as_second();
+    for id in app.store.keys(NS) {
+        let Some(mut f) = app.store.get::<Feed>(NS, &id) else { continue };
+        if f.next > now {
+            continue;
+        }
+        let done = check(app, &mut f).await;
+        match &done {
+            Ok(()) => f.failures = 0,
+            Err(e) => {
+                f.failures += 1;
+                warn!("rss {id} ({}): {e:#}", f.url);
+            }
+        }
+        // Slower and slower for a site that is down, up to once a day.
+        f.next = now + EVERY * i64::from(f.failures.max(1)).min(96);
+        // Removed meanwhile: do not bring it back.
+        if app.store.has(NS, &id) {
+            app.store.set(NS, &id, &f)?;
+        }
+        if let (Err(e), COMPLAIN) = (done, f.failures) {
+            app.log(&format!("📰 Feed {id} ({}) gagal terus: {}", esc(&f.title), esc(&format!("{e:#}"))))
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+#[async_trait]
+impl Plugin for Feeds {
+    fn name(&self) -> &'static str {
+        "feeds"
+    }
+    fn commands(&self) -> Vec<Command> {
+        vec![
+            cmd!(Owner, ["rss"], "<url>", "Kirim artikel baru dari feed RSS/Atom ke chat ini, dicek tiap 15 menit", add),
+            cmd!(Owner, ["feeds"], "", "Daftar feed", list),
+            cmd!(Owner, ["unrss"], "<nomor>", "Hentikan feed", remove),
+        ]
+    }
+
+    async fn on_tick(&self, app: &Arc<App>) -> Result<()> {
+        if app.store.keys(NS).is_empty() || self.busy.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
+        // On its own, since slow sites must not hold up reminders.
+        let (app, busy) = (app.clone(), self.busy.clone());
+        tokio::spawn(async move {
+            if let Err(e) = round(&app).await {
+                warn!("rss: {e:#}");
+            }
+            busy.store(false, Ordering::SeqCst);
+        });
+        Ok(())
+    }
+}
+
+async fn add(c: &Ctx) -> Result<()> {
+    let (url, _) = split_first(&c.args);
+    if url.is_empty() {
+        bail!("pakai: rss https://…/feed");
+    }
+    c.say("📰 Membaca feed…").await?;
+    let (title, entries) = parse(&c.app.web.bytes(url).await?)?;
+    let latest = entries.last().map(|e| e.title.clone());
+    // What is there now is old news.
+    let mut seen = vec![];
+    fresh(&mut seen, entries);
+    let mut n = 0u32;
+    c.app.store.update("counter", NS, |last: &mut u32| {
+        *last += 1;
+        n = *last;
+    })?;
+    let f = Feed {
+        chat: c.chat().await?,
+        chat_title: c.msg.peer().map(peer_name).unwrap_or_else(|| "chat ini".into()),
+        topic: topic_of(&c.msg),
+        url: url.into(),
+        title: truncate(&title, 100),
+        seen,
+        next: c.app.now().timestamp().as_second() + EVERY,
+        failures: 0,
+    };
+    c.app.store.set(NS, &n.to_string(), &f)?;
+    info!("feed {n} ditambahkan: {url}");
+    let text = Text::new()
+        .title("📰 Feed ditambahkan")
+        .field("Nama", f.title)
+        .field_opt("Terbaru", latest)
+        .line(format!("Hentikan: {}unrss {n}", c.app.config.prefix));
+    c.show(text).await
+}
+
+async fn list(c: &Ctx) -> Result<()> {
+    let mut text = Text::new().title("📰 Feed");
+    let keys = c.app.store.keys(NS);
+    for id in &keys {
+        let Some(f) = c.app.store.get::<Feed>(NS, id) else { continue };
+        let trouble = if f.failures > 0 { " ⚠️ gagal dibuka" } else { "" };
+        text = text.line(format!("{id}. {} → {}{trouble}", f.title, f.chat_title));
+    }
+    c.show(text.when(keys.is_empty(), |t| t.line("Belum ada"))).await
+}
+
+async fn remove(c: &Ctx) -> Result<()> {
+    if !c.app.store.remove(NS, &c.args)? {
+        bail!("tidak ada feed nomor {}", c.args);
+    }
+    c.say("🗑 Feed dihentikan").await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rss_and_atom() {
+        let rss = br#"<rss version="2.0"><channel><title> Kabar </title>
+            <item><title>Dua &amp; tiga</title><link>https://a.b/2</link><guid>g2</guid></item>
+            <item><title>Satu</title><link>https://a.b/1</link><guid>g1</guid></item></channel></rss>"#;
+        let (title, e) = parse(rss).unwrap();
+        assert_eq!((title.as_str(), e.len()), ("Kabar", 2));
+        assert_eq!((e[0].id.as_str(), e[1].title.as_str()), ("g1", "Dua & tiga"));
+        let atom = br#"<feed xmlns="http://www.w3.org/2005/Atom"><title>A</title>
+            <entry><id>x</id><title>T</title><link href="https://a.b/x"/></entry></feed>"#;
+        assert_eq!(parse(atom).unwrap().1[0].url.as_deref(), Some("https://a.b/x"));
+        assert!(parse(b"<html></html>").is_err());
+    }
+
+    #[test]
+    fn only_new_entries_count() {
+        let e = |ids: &[u32]| -> Vec<Entry> {
+            ids.iter().map(|i| Entry { id: i.to_string(), title: "".into(), url: None }).collect()
+        };
+        let mut seen = vec![];
+        assert_eq!(fresh(&mut seen, e(&[1, 2])).len(), 2);
+        assert_eq!(fresh(&mut seen, e(&[2, 3])), e(&[3]));
+        let many: Vec<u32> = (0..1000).collect();
+        fresh(&mut seen, e(&many));
+        assert_eq!(seen.len(), REMEMBER);
+        assert!(fresh(&mut seen, e(&[999])).is_empty());
+    }
+}

@@ -10,7 +10,7 @@ use grammers_session::types::{PeerId, PeerKind, PeerRef};
 use tokio::sync::Mutex;
 
 use crate::app::{App, guard};
-use crate::ui::View;
+use crate::ui::{View, to_html};
 use crate::util::{MAX_MESSAGE, esc, utf16_len};
 
 /// Everything a command handler needs.
@@ -49,6 +49,11 @@ pub fn peer_name(p: &Peer) -> String {
         Peer::User(u) => u.full_name(),
         p => p.name().unwrap_or("?").to_string(),
     }
+}
+
+/// The message's text with its formatting, safe to send again.
+pub fn html_of(m: &Message) -> String {
+    to_html(m.text(), m.fmt_entities().map_or(&[], Vec::as_slice))
 }
 
 /// The forum topic a message belongs to, `None` outside of forums and in "General".

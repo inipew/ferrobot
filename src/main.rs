@@ -22,6 +22,7 @@ mod tasks;
 mod testserver;
 mod ui;
 mod util;
+mod web;
 mod when;
 
 use std::path::PathBuf;

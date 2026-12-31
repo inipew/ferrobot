@@ -16,3 +16,15 @@ data_dir = "data"
 # Enables .sh. Anyone who gets into your Telegram account could then run commands on this machine.
 enable_shell = false
 shell_timeout_secs = 60
+
+# Proxy untuk selain Telegram: cuaca, wiki, RSS, AI, yt-dlp. http:// atau socks5://
+# web_proxy = "socks5://127.0.0.1:2080"
+
+# ytdlp = "/opt/yt-dlp/yt-dlp"
+
+# Untuk .ai: layanan apa pun dengan API yang kompatibel dengan OpenAI, atau model lokal seperti Ollama.
+# Bagian ini harus paling bawah.
+# [ai]
+# url = "http://127.0.0.1:11434/v1"
+# model = "nama-model"
+# key = ""

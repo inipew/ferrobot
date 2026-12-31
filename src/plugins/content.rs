@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 use crate::app::App;
-use crate::ctx::{Ctx, mention, peer_name};
+use crate::ctx::{Ctx, html_of, mention, peer_name};
 use crate::ui::{Keyboard, View};
 use crate::util::{esc, fill};
 
@@ -47,7 +47,7 @@ impl Content {
             true => c.app.keep(&r).await.map(|(p, id)| (Some(p), Some(id)))?,
             false => (None, None),
         };
-        let html = r.html_text();
+        let html = html_of(&r);
         if html.is_empty() && media.is_none() {
             bail!("jenis pesan itu tidak bisa disimpan");
         }

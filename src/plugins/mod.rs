@@ -1,19 +1,23 @@
 use crate::plugin::Plugin;
 
 mod admin;
+mod ai;
 mod afk;
 mod backup;
 mod clips;
 mod content;
 pub mod core;
+mod feeds;
 mod files;
 mod filters;
 mod globals;
 mod greetings;
 mod guard;
+mod internet;
 mod misc;
 mod warns;
 pub mod whisper;
+mod ytdlp;
 mod nightmode;
 mod profile;
 mod reminders;
@@ -55,6 +59,10 @@ pub fn all() -> Vec<Box<dyn Plugin>> {
         Box::new(clips::Clips),
         Box::new(pictures::Pictures),
         Box::new(misc::Misc),
+        Box::new(internet::Internet),
+        Box::new(ytdlp::YtDlp),
+        Box::new(feeds::Feeds::default()),
+        Box::new(ai::Ai),
         Box::new(scripts::ScriptPlugin),
         Box::new(shell::Shell),
         Box::new(backup::Backup),

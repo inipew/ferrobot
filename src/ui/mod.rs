@@ -13,9 +13,13 @@
 // A toolkit for plugins: not every piece is in use at all times.
 #![allow(dead_code, unused_imports)]
 
+mod entities;
 mod keys;
+mod markdown;
 mod text;
 
+pub use entities::to_html;
+pub use markdown::from_markdown;
 pub use keys::{Button, CLOSE, Keyboard};
 pub use text::{Html, Text, b, code, i, link, plain, raw, truncate};
 

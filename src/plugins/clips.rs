@@ -226,16 +226,24 @@ impl Input {
 const VIDEO: [&str; 8] =
     ["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-movflags", "+faststart"];
 
-async fn send_video(c: &Ctx, i: &Input, out: &Path, round_message: bool) -> Result<()> {
+/// `dir` is for the preview picture, `name` goes without extension.
+pub async fn send_video(
+    c: &Ctx,
+    dir: &Path,
+    out: &Path,
+    name: &str,
+    round_message: bool,
+    caption: &str,
+) -> Result<()> {
     let info = probe(out).await?;
     let (w, h) = info.video.as_ref().map_or((0, 0), |v| (v.1, v.2));
     // Telegram makes no preview by itself for videos sent this way.
-    let thumb = i.dir.0.join("thumb.jpg");
+    let thumb = dir.join("thumb.jpg");
     let scale = "scale=320:320:force_original_aspect_ratio=decrease";
     let made =
         convert(c, &[], out, &["-frames:v", "1", "-vf", scale, "-f", "mjpeg"], &thumb, 0.0).await;
-    let up = upload(c, out, &format!("{}.mp4", i.stem)).await?;
-    let mut msg = InputMessage::new().text("").document(up).mime_type("video/mp4").attribute(
+    let up = upload(c, out, &format!("{name}.mp4")).await?;
+    let mut msg = InputMessage::new().html(caption).document(up).mime_type("video/mp4").attribute(
         Attribute::Video {
             round_message,
             supports_streaming: true,
@@ -273,7 +281,7 @@ async fn trim(c: &Ctx) -> Result<()> {
         let even = "scale=trunc(iw/2)*2:trunc(ih/2)*2";
         let after = [&VIDEO[..], &["-crf", "21", "-c:a", "aac", "-vf", even]].concat();
         convert(c, &before, &i.path, &after, &out, length).await?;
-        send_video(c, &i, &out, false).await
+        send_video(c, &i.dir.0, &out, &i.stem, false, "").await
     } else {
         send_mp3(c, &i, &before, length).await
     }
@@ -313,7 +321,7 @@ async fn compress(c: &Ctx) -> Result<()> {
     if new >= old {
         bail!("video itu sudah padat: hasilnya {} dari {}", fmt_bytes(new), fmt_bytes(old));
     }
-    send_video(c, &i, &out, false).await
+    send_video(c, &i.dir.0, &out, &i.stem, false, "").await
 }
 
 async fn audio(c: &Ctx) -> Result<()> {
@@ -346,7 +354,7 @@ async fn gif(c: &Ctx) -> Result<()> {
     // Telegram treats a silent MP4 as a GIF.
     let after = [&VIDEO[..], &["-an", "-crf", "26", "-vf", scale]].concat();
     convert(c, &["-t", "30"], &i.path, &after, &out, i.info.duration.min(30.0)).await?;
-    send_video(c, &i, &out, false).await
+    send_video(c, &i.dir.0, &out, &i.stem, false, "").await
 }
 
 async fn round(c: &Ctx) -> Result<()> {
@@ -356,7 +364,7 @@ async fn round(c: &Ctx) -> Result<()> {
     let crop = "crop='min(iw,ih)':'min(iw,ih)',scale=384:384";
     let after = [&VIDEO[..], &["-crf", "26", "-c:a", "aac", "-b:a", "64k", "-vf", crop]].concat();
     convert(c, &["-t", "60"], &i.path, &after, &out, i.info.duration.min(60.0)).await?;
-    send_video(c, &i, &out, true).await
+    send_video(c, &i.dir.0, &out, &i.stem, true, "").await
 }
 
 async fn frame(c: &Ctx) -> Result<()> {

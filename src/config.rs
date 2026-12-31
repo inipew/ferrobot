@@ -22,6 +22,14 @@ pub struct Config {
     /// Token of a helper bot from @BotFather, which makes buttons possible.
     #[serde(default)]
     pub bot_token: Option<String>,
+    /// For everything except Telegram, which has its own `proxy`. http:// or socks5://
+    #[serde(default)]
+    pub web_proxy: Option<String>,
+    /// The yt-dlp program.
+    #[serde(default = "default_ytdlp")]
+    pub ytdlp: PathBuf,
+    #[serde(default)]
+    pub ai: Option<Ai>,
     /// Such as "Asia/Jakarta", for night mode and `{jam}`. Default: that of the system.
     #[serde(default)]
     pub timezone: Option<String>,
@@ -32,6 +40,24 @@ pub struct Config {
     pub shell_timeout_secs: u64,
 }
 
+/// A language model behind an OpenAI-compatible API.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ai {
+    /// Up to and including the version, such as https://host/v1
+    pub url: String,
+    pub model: String,
+    /// Not needed for a model on the same machine. FERROBOT_AI_KEY overrides it.
+    #[serde(default)]
+    pub key: Option<String>,
+    /// Instructions for the model.
+    #[serde(default)]
+    pub prompt: Option<String>,
+}
+
+fn default_ytdlp() -> PathBuf {
+    "yt-dlp".into()
+}
 fn default_prefix() -> char {
     '.'
 }
@@ -64,6 +90,9 @@ impl Config {
         if let Ok(v) = std::env::var("FERROBOT_BOT_TOKEN") {
             cfg.bot_token = Some(v);
         }
+        if let (Some(ai), Ok(v)) = (cfg.ai.as_mut(), std::env::var("FERROBOT_AI_KEY")) {
+            ai.key = Some(v);
+        }
         cfg.bot_token = cfg.bot_token.filter(|t| !t.trim().is_empty());
         cfg.validate()?;
         cfg.zone()?;
@@ -93,6 +122,10 @@ impl Config {
 
     pub fn session_file(&self) -> PathBuf {
         self.data_dir.join("session.json")
+    }
+    /// Logins for yt-dlp. As sensitive as the session.
+    pub fn cookies_file(&self) -> PathBuf {
+        self.data_dir.join("ytdlp-cookies.txt")
     }
     pub fn store_file(&self) -> PathBuf {
         self.data_dir.join("store.json")

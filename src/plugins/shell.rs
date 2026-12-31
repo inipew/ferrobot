@@ -53,7 +53,7 @@ async fn drain(mut r: impl AsyncRead + Unpin, into: Buffer) {
 }
 
 /// Ends the shell and everything it started, also when the command is cancelled half-way.
-struct Group(#[cfg_attr(not(unix), allow(dead_code))] Option<u32>);
+pub struct Group(#[cfg_attr(not(unix), allow(dead_code))] pub Option<u32>);
 
 impl Drop for Group {
     fn drop(&mut self) {
