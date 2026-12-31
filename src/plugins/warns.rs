@@ -1,8 +1,11 @@
 use anyhow::{Context, Result, bail};
+use grammers_session::types::{PeerId, PeerRef};
 
 use super::admin::need_group;
+use crate::app::App;
 use crate::cmd;
 use crate::ctx::{Ctx, split_first};
+use crate::groups::Punish;
 use crate::plugin::{Command, Plugin};
 use crate::ui::{Text, raw};
 use crate::util::esc;
@@ -34,59 +37,56 @@ impl Plugin for Warns {
     }
 }
 
-fn ns(c: &Ctx) -> String {
-    format!("warns:{}", c.chat_key())
+fn ns(chat: PeerId) -> String {
+    format!("warns:{chat}")
 }
 
-fn rules(c: &Ctx) -> (usize, String) {
-    let chat = c.chat_key();
+fn rules(app: &App, chat: PeerId) -> (usize, String) {
+    let chat = chat.to_string();
     (
-        c.app.store.get("warnlimit", &chat).unwrap_or(DEFAULT_LIMIT),
-        c.app.store.get("warnaction", &chat).unwrap_or_else(|| DEFAULT_ACTION.into()),
+        app.store.get("warnlimit", &chat).unwrap_or(DEFAULT_LIMIT),
+        app.store.get("warnaction", &chat).unwrap_or_else(|| DEFAULT_ACTION.into()),
     )
+}
+
+/// Warns someone, and acts when the limit is reached. Returns the announcement.
+pub async fn add(
+    app: &App,
+    chat: PeerRef,
+    user: PeerRef,
+    who: &str,
+    reason: &str,
+) -> Result<String> {
+    let key = user.id.to_string();
+    let mut count = 0;
+    app.store.update(&ns(chat.id), &key, |l: &mut Vec<String>| {
+        l.push(reason.into());
+        count = l.len();
+    })?;
+    let (limit, action) = rules(app, chat.id);
+    let head = format!("⚠️ {who} diperingatkan ({count}/{limit})\nAlasan: {}", esc(reason));
+    if count < limit {
+        return Ok(head);
+    }
+    // The warnings stay if this fails, so that the next one tries again.
+    let done = Punish::parse(&action)?.apply(app, chat, user).await?;
+    app.store.remove(&ns(chat.id), &key)?;
+    Ok(format!("{head}\n🔨 Batas tercapai, {done}"))
 }
 
 async fn warn(c: &Ctx) -> Result<()> {
     need_group(c)?;
     let t = c.other_target().await?;
-    let key = t.peer.id.to_string();
     let reason = if t.rest.is_empty() { "tanpa alasan" } else { &t.rest };
-    let mut count = 0;
-    c.app.store.update(&ns(c), &key, |l: &mut Vec<String>| {
-        l.push(reason.into());
-        count = l.len();
-    })?;
-    let (limit, action) = rules(c);
-    let head = format!("⚠️ {} diperingatkan ({count}/{limit})\nAlasan: {}", t.link(), esc(reason));
-    if count < limit {
-        return c.say(head).await;
-    }
-    let chat = c.chat().await?;
-    let client = &c.app.client;
-    // The warnings stay if this fails, so that the next one tries again.
-    let done = match action.as_str() {
-        "ban" => {
-            client.set_banned_rights(chat, t.peer).view_messages(false).await?;
-            "dibanned"
-        }
-        "kick" => {
-            client.kick_participant(chat, t.peer).await?;
-            "dikeluarkan"
-        }
-        _ => {
-            client.set_banned_rights(chat, t.peer).send_messages(false).await?;
-            "di-mute"
-        }
-    };
-    c.app.store.remove(&ns(c), &key)?;
-    c.say(format!("{head}\n🔨 Batas tercapai, {done}")).await
+    let text = add(&c.app, c.chat().await?, t.peer, &t.link(), reason).await?;
+    c.say(text).await
 }
 
 async fn unwarn(c: &Ctx) -> Result<()> {
     need_group(c)?;
     let t = c.other_target().await?;
     let mut left = None;
-    c.app.store.update(&ns(c), &t.peer.id.to_string(), |l: &mut Vec<String>| {
+    c.app.store.update(&ns(c.msg.peer_id()), &t.peer.id.to_string(), |l: &mut Vec<String>| {
         left = l.pop().map(|_| l.len());
     })?;
     let left = left.context("dia tidak punya peringatan")?;
@@ -96,8 +96,8 @@ async fn unwarn(c: &Ctx) -> Result<()> {
 async fn warns(c: &Ctx) -> Result<()> {
     need_group(c)?;
     let t = c.target().await?;
-    let l: Vec<String> = c.app.store.get(&ns(c), &t.peer.id.to_string()).unwrap_or_default();
-    let (limit, _) = rules(c);
+    let l: Vec<String> = c.app.store.get(&ns(c.msg.peer_id()), &t.peer.id.to_string()).unwrap_or_default();
+    let (limit, _) = rules(&c.app, c.msg.peer_id());
     let head = format!("⚠️ {}: {}/{limit}", t.link(), l.len());
     c.show(Text::new().line(raw(head)).numbered(l)).await
 }
@@ -105,7 +105,7 @@ async fn warns(c: &Ctx) -> Result<()> {
 async fn reset(c: &Ctx) -> Result<()> {
     need_group(c)?;
     let t = c.other_target().await?;
-    c.app.store.remove(&ns(c), &t.peer.id.to_string())?;
+    c.app.store.remove(&ns(c.msg.peer_id()), &t.peer.id.to_string())?;
     c.say(format!("✅ Peringatan {} dihapus", t.link())).await
 }
 
@@ -121,6 +121,6 @@ async fn warnset(c: &Ctx) -> Result<()> {
         ("aksi", v @ ("mute" | "kick" | "ban")) => c.app.store.set("warnaction", &chat, &v)?,
         _ => bail!("pakai: warnset limit 3, atau warnset aksi mute|kick|ban"),
     }
-    let (limit, action) = rules(c);
+    let (limit, action) = rules(&c.app, c.msg.peer_id());
     c.say(format!("<b>Peringatan di grup ini</b>\nBatas: {limit}\nTindakan: {action}")).await
 }

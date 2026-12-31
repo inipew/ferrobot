@@ -176,9 +176,18 @@ impl Plugin for Afk {
         vec![action!("afk", press)]
     }
 
+    /// Ends an AFK with a duration on time, also when nobody writes.
+    async fn on_tick(&self, app: &Arc<App>) -> Result<()> {
+        state(app).await.map(drop)
+    }
+
     async fn on_message(&self, ev: &Event<'_>) -> Result<Flow> {
         let app: &Arc<App> = ev.app;
         if !app.store.has(NS, "state") {
+            return Ok(Flow::Continue);
+        }
+        // Such as "X was removed", which the bot causes by itself when it moderates.
+        if ev.mine && ev.msg.action().is_some() {
             return Ok(Flow::Continue);
         }
         if ev.mine {

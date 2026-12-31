@@ -60,11 +60,11 @@ async fn afk_answers_private_messages() {
 async fn afk_can_be_limited_to_groups_and_expires() {
     let s = start().await;
     command(&s, 1, ".afkset pm off").await;
-    command(&s, 2, ".afk 1s sebentar").await;
+    command(&s, 2, ".afk 3s sebentar").await;
     s.short(3, BUDI, false, "halo");
     s.settle().await;
     assert!(s.sent_to(BUDI).is_empty());
-    tokio::time::sleep(std::time::Duration::from_millis(1700)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(3200)).await;
     s.short(4, BUDI, false, "halo");
     s.until("summary after the time is up", |w| !w.sent.is_empty()).await;
     assert!(s.sent_to(LOG)[0].contains("Budi (1 pesan)"));
@@ -533,4 +533,175 @@ async fn strangers_get_nothing_from_the_helper_bot() {
     s.inline_query(BUDI, "0123456789abcdef");
     s.settle().await;
     assert!(s.world.lock().unwrap().shown.is_empty());
+}
+
+use grammers_client::tl::enums::MessageAction;
+use grammers_client::tl::types::{MessageActionChatAddUser, MessageActionChatDeleteUser};
+
+/// Sends a command in the group and waits for its result.
+async fn in_group_command(s: &Server, id: i32, text: &str) -> String {
+    let before = edits(s);
+    s.full(in_group(id, ME, text));
+    s.until(text, |w| w.edits.len() > before).await;
+    s.world.lock().unwrap().edits[before].clone()
+}
+
+#[tokio::test]
+async fn antiflood_punishes_members_only() {
+    let s = start().await;
+    s.world.lock().unwrap().admins = vec![SARI];
+    let t = in_group_command(&s, 1, ".antiflood 3/8 aksi mute 1h").await;
+    assert!(t.contains("✅ Antiflood: 3 pesan / 8 detik → mute 1h"), "{t}");
+
+    for id in 10..16 {
+        s.full(in_group(id, SARI, "admin boleh"));
+    }
+    s.settle().await;
+    assert!(s.world.lock().unwrap().banned.is_empty());
+    assert_eq!(s.world.lock().unwrap().admin_lookups, 1, "the admin list is cached");
+
+    for id in 20..26 {
+        s.full(in_group(id, BUDI, "spam"));
+    }
+    s.until("all removed", |w| w.deleted.len() == 6).await;
+    s.until("notice", |w| !w.sent.is_empty()).await;
+    s.settle().await;
+    let w = s.world.lock().unwrap();
+    assert_eq!(w.banned.len(), 1);
+    assert!(w.banned[0].0 == BUDI && w.banned[0].1.send_messages && w.banned[0].1.until_date > 0);
+    assert_eq!(w.sent.len(), 1);
+    assert!(w.sent[0].1.contains("Budi di-mute 1h karena flood"));
+}
+
+#[tokio::test]
+async fn blacklist_covers_edits_and_can_warn() {
+    let s = start().await;
+    in_group_command(&s, 1, ".blacklist judi, slot gacor aksi warn").await;
+    s.full(in_group(2, BUDI, "ayo main JUDI"));
+    s.until("warned", |w| w.sent.iter().any(|(p, t)| *p == GROUP && t.contains("(1/3)"))).await;
+    s.until("log", |w| w.sent.iter().any(|(p, _)| *p == LOG)).await;
+    s.full(in_group(3, BUDI, "halo"));
+    s.edit(in_group(3, BUDI, "slot gacor nih"));
+    s.until("edit warned", |w| w.sent.iter().any(|(_, t)| t.contains("(2/3)"))).await;
+    s.full(in_group(4, BUDI, "perjudian dibahas di berita"));
+    s.settle().await;
+    let w = s.world.lock().unwrap();
+    assert_eq!(w.deleted, [2, 3]);
+    // The word shows up in the log, not in the group.
+    assert!(w.sent.iter().all(|(p, t)| *p != GROUP || !t.to_lowercase().contains("judi")));
+    assert!(w.sent.iter().any(|(p, t)| *p == LOG && t.contains("judi")));
+}
+
+#[tokio::test]
+async fn greetings_and_service_messages() {
+    let s = start().await;
+    let before = edits(&s);
+    s.full(in_group(1, ME, ".setwelcome Selamat datang {name} di {chat}"));
+    s.until("example", |w| w.edits.len() > before && w.sent.len() == 1).await;
+    assert!(s.sent_to(GROUP)[0].contains("Selamat datang Pew di Grup Uji"));
+    in_group_command(&s, 2, ".cleanservice on").await;
+
+    s.service(10, SARI, MessageAction::ChatAddUser(MessageActionChatAddUser { users: vec![BUDI, BOT] }));
+    s.until("greeting", |w| w.sent.len() == 2 && w.deleted == [10]).await;
+    assert!(s.sent_to(GROUP)[1].contains("Selamat datang Budi"));
+    // No goodbye is set, but the message still goes.
+    s.service(11, BUDI, MessageAction::ChatDeleteUser(MessageActionChatDeleteUser { user_id: BUDI }));
+    s.until("cleaned", |w| w.deleted == [10, 11]).await;
+
+    // A raid.
+    for id in 20..40 {
+        s.service(id, BUDI, MessageAction::ChatJoinedByRequest);
+    }
+    s.until("cleaned", |w| w.deleted.len() == 22).await;
+    s.settle().await;
+    assert!(s.sent_to(GROUP).len() <= 6, "{:?}", s.sent_to(GROUP).len());
+}
+
+#[tokio::test]
+async fn must_join_a_channel_first() {
+    let s = start().await.with_helper().await;
+    s.full(in_group(1, ME, ".fsub @kanal"));
+    s.until("panel", |w| w.shown.iter().any(|x| x.1.contains("✅ Wajib gabung: @kanal"))).await;
+    s.full(in_group(2, BUDI, "halo"));
+    s.full(in_group(3, BUDI, "halo?"));
+    s.until("removed", |w| w.deleted.contains(&2) && w.deleted.contains(&3)).await;
+    s.until("reminder", |w| w.shown.len() == 2).await;
+    {
+        let w = s.world.lock().unwrap();
+        assert!(w.shown[1].1.contains("Budi, gabung dulu"));
+        assert_eq!(w.shown[1].2[0][0].1, "https://t.me/kanal");
+    }
+    s.world.lock().unwrap().members.push(BUDI);
+    tokio::time::sleep(std::time::Duration::from_millis(5200)).await;
+    s.full(in_group(4, BUDI, "sudah"));
+    s.settle().await;
+    let w = s.world.lock().unwrap();
+    assert!(!w.deleted.contains(&4));
+    assert_eq!(w.shown.len(), 2);
+}
+
+#[tokio::test]
+async fn guard_panel_buttons() {
+    let s = start().await.with_helper().await;
+    s.full(in_group(1, ME, ".guard"));
+    s.until("panel", |w| !w.shown.is_empty()).await;
+    let data = s.world.lock().unwrap().shown[0].2[0][0].1.clone();
+    assert_eq!(data, "guard:-1000000007000 flood");
+    s.press(ME, &data);
+    s.until("on", |w| w.changed.iter().any(|c| c.0.contains("✅ Antiflood"))).await;
+}
+
+#[tokio::test]
+async fn night_mode_closes_and_restores() {
+    let s = start().await;
+    let now = s.app.now();
+    let at = |h: i64| {
+        let t = now.checked_add(jiff::Span::new().hours(h)).unwrap();
+        t.strftime("%H:%M").to_string()
+    };
+    in_group_command(&s, 1, &format!(".nightmode {} {}", at(-1), at(2))).await;
+    crate::dispatch::tick(&s.app).await;
+    crate::dispatch::tick(&s.app).await;
+    {
+        let w = s.world.lock().unwrap();
+        let r = w.default_rights.as_ref().unwrap();
+        assert!(r.send_messages && r.send_photos && !r.invite_users);
+        assert_eq!(w.sent.len(), 1, "one announcement, not one per tick");
+    }
+    // Morning.
+    in_group_command(&s, 2, &format!(".nightmode {} {}", at(-3), at(-1))).await;
+    crate::dispatch::tick(&s.app).await;
+    let w = s.world.lock().unwrap();
+    assert!(!w.default_rights.as_ref().unwrap().send_messages);
+    assert!(w.sent.last().unwrap().1.contains("dibuka lagi"));
+}
+
+#[tokio::test]
+async fn global_ban_everywhere_and_on_sight() {
+    let s = start().await;
+    s.full(in_group(1, BUDI, "halo"));
+    s.full(replying(in_group(2, ME, ".gban penipu"), 1));
+    s.until("report", |w| w.edits.iter().any(|e| e.contains("1 dari 1 grup"))).await;
+    assert_eq!(s.world.lock().unwrap().banned.len(), 1);
+    // Back with an invitation.
+    s.service(3, SARI, MessageAction::ChatAddUser(MessageActionChatAddUser { users: vec![BUDI] }));
+    s.until("banned again", |w| w.banned.len() == 2 && w.deleted == [3]).await;
+    assert!(s.world.lock().unwrap().banned.iter().all(|b| b.0 == BUDI && b.1.view_messages));
+
+    let t = in_group_command(&s, 4, ".glist").await;
+    assert!(t.contains("Gban (1)") && t.contains("Budi: penipu"), "{t}");
+    s.full(replying(in_group(5, ME, ".ungban"), 1));
+    s.until("lifted", |w| w.banned.len() == 3).await;
+    s.full(in_group(6, BUDI, "makasih"));
+    s.settle().await;
+    assert_eq!(s.world.lock().unwrap().banned.len(), 3);
+}
+
+#[tokio::test]
+async fn moderation_does_not_end_afk() {
+    let s = start().await;
+    command(&s, 1, ".afk").await;
+    s.service(2, ME, MessageAction::ChatDeleteUser(MessageActionChatDeleteUser { user_id: BUDI }));
+    s.settle().await;
+    assert!(s.app.store.has("afk", "state"));
 }

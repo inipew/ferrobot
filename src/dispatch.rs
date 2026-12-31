@@ -54,7 +54,19 @@ async fn edited(app: Arc<App>, msg: Message) {
     let recent = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .is_ok_and(|now| now.as_secs() as i64 - msg.date().as_second() < EDIT_WINDOW);
-    if !recent || msg.edit_hide() || msg.text().starts_with(MARK) || !app.is_mine(&msg) {
+    if msg.edit_hide() || msg.text().starts_with(MARK) {
+        return;
+    }
+    if !app.is_mine(&msg) {
+        let ev = Event { app: &app, msg: &msg, mine: false };
+        for (plugin, _) in &app.registry.plugins {
+            if let Err(e) = plugin.on_edit(&ev).await {
+                warn!(plugin = plugin.name(), "{e:#}");
+            }
+        }
+        return;
+    }
+    if !recent {
         return;
     }
     let same = {
@@ -125,6 +137,15 @@ async fn run(app: Arc<App>, msg: Message, mine: bool, call: Call) {
     };
     drop(ticket);
     report(&ctx, &call.name, result).await;
+}
+
+/// Timed work of the plugins.
+pub async fn tick(app: &Arc<App>) {
+    for (plugin, _) in &app.registry.plugins {
+        if let Err(e) = plugin.on_tick(app).await {
+            warn!(plugin = plugin.name(), "{e:#}");
+        }
+    }
 }
 
 /// Forwards and inline-bot results carry text the owner did not write, although Telegram marks

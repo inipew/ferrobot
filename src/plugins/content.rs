@@ -3,6 +3,7 @@
 use anyhow::{Context, Result, bail};
 use grammers_client::media::Media;
 use grammers_client::message::Message;
+use grammers_client::peer::User;
 use grammers_session::types::PeerRef;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -61,7 +62,25 @@ impl Content {
         reply_to: Option<i32>,
         about: &Message,
     ) -> Result<()> {
-        let html = self.render(app, about).await?;
+        // Only looked up when the text asks for it.
+        let user = match self.html.contains('{') && !app.is_mine(about) {
+            true => app.sender(about).await?,
+            false => None,
+        };
+        let title = about.peer().map(peer_name).unwrap_or_else(|| app.me.name.clone());
+        self.send_about(app, chat, reply_to, user.as_ref(), &title).await
+    }
+
+    /// `user` fills the markers; without one it is the owner.
+    pub async fn send_about(
+        &self,
+        app: &Arc<App>,
+        chat: PeerRef,
+        reply_to: Option<i32>,
+        user: Option<&User>,
+        title: &str,
+    ) -> Result<()> {
+        let html = self.render(app, user, title);
         let (html, keys) = Keyboard::extract(&html);
         let view = View::html(html).keys(keys);
         match self.load_media(app).await? {
@@ -73,32 +92,30 @@ impl Content {
 
     /// Picks one of the variants and fills the markers: `{name}`, `{mention}`, `{username}`,
     /// `{id}`, `{chat}`, `{tanggal}` and `{jam}`.
-    async fn render(&self, app: &App, about: &Message) -> Result<String> {
+    fn render(&self, app: &App, user: Option<&User>, chat: &str) -> String {
         let html = pick(&self.html);
         if !html.contains('{') {
-            return Ok(html.to_string());
+            return html.to_string();
         }
-        let now = jiff::Zoned::now();
-        let user = if app.is_mine(about) { None } else { app.sender(about).await? };
-        let (id, name) = match &user {
+        let now = app.now();
+        let (id, name) = match user {
             Some(u) => (u.id(), u.full_name()),
             None => (app.me.id, app.me.name.clone()),
         };
-        let username = match user.as_ref().and_then(|u| u.username()) {
+        let username = match user.and_then(|u| u.username()) {
             Some(n) => format!("@{}", esc(n)),
             None => esc(&name),
         };
-        let chat = about.peer().map(peer_name).unwrap_or_else(|| name.clone());
         let values = [
             ("name", esc(&name)),
             ("mention", mention(id, &name)),
             ("username", username),
             ("id", id.to_string()),
-            ("chat", esc(&chat)),
+            ("chat", esc(chat)),
             ("tanggal", now.strftime("%d-%m-%Y").to_string()),
             ("jam", now.strftime("%H:%M").to_string()),
         ];
-        Ok(fill(html, &values.each_ref().map(|(k, v)| (*k, v.as_str()))))
+        fill(html, &values.each_ref().map(|(k, v)| (*k, v.as_str())))
     }
 
     pub async fn load_media(&self, app: &App) -> Result<Option<Media>> {

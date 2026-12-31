@@ -29,7 +29,7 @@ fn ns(chat: &str) -> String {
 /// Case-insensitive match on whole words, so `hai` does not fire inside "sahaina".
 ///
 /// `=hai` only matches a message that is exactly that.
-fn matches(text: &str, trigger: &str) -> bool {
+pub fn matches(text: &str, trigger: &str) -> bool {
     if let Some(exact) = trigger.strip_prefix('=').filter(|t| !t.is_empty()) {
         return text.trim().to_lowercase() == exact;
     }

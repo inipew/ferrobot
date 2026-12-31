@@ -98,6 +98,14 @@ pub trait Plugin: Send + Sync {
     fn actions(&self) -> Vec<(&'static str, ActionFn)> {
         vec![]
     }
+    /// Called when someone's message was edited and is not a command of the owner.
+    async fn on_edit(&self, _ev: &Event<'_>) -> Result<()> {
+        Ok(())
+    }
+    /// Called about every 20 seconds.
+    async fn on_tick(&self, _app: &Arc<App>) -> Result<()> {
+        Ok(())
+    }
     /// Called for every message that is not a command, in registration order.
     async fn on_message(&self, _ev: &Event<'_>) -> Result<Flow> {
         Ok(Flow::Continue)
@@ -203,7 +211,7 @@ mod tests {
     #[test]
     fn registry_has_no_duplicates_and_keeps_dangerous_commands_private() {
         let r = Registry::new(crate::plugins::all());
-        for n in ["sh", "eval", "sudo", "install", "dl", "ul", "restart", "shutdown", "approve", "block", "alias", "backup", "restore", "logs", "cancel", "ls", "zombies"] {
+        for n in ["sh", "eval", "sudo", "install", "dl", "ul", "restart", "shutdown", "approve", "block", "alias", "backup", "restore", "logs", "cancel", "ls", "zombies", "gban", "guard", "fsub"] {
             assert_eq!(r.find(n).expect(n).access, Access::Owner, "{n}");
         }
         assert_eq!(r.find("ping").unwrap().access, Access::Sudo);

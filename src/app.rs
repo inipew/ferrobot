@@ -14,6 +14,7 @@ use tokio::sync::mpsc;
 
 use crate::assistant::Assistant;
 use crate::config::Config;
+use crate::groups::Cache;
 use crate::plugin::Registry;
 use crate::script::Scripts;
 use crate::session::FileSession;
@@ -58,6 +59,8 @@ pub struct App {
     pub control: mpsc::Sender<Control>,
     users: Mutex<HashMap<PeerId, (User, Instant)>>,
     pub tasks: Tasks,
+    pub cache: Cache,
+    zone: jiff::tz::TimeZone,
     pub assistant: OnceLock<Arc<Assistant>>,
     /// Creating the log chat must happen once only.
     log_turn: tokio::sync::Mutex<()>,
@@ -76,6 +79,7 @@ impl App {
         control: mpsc::Sender<Control>,
     ) -> Result<Self> {
         let store = Arc::new(Store::open(config.store_file())?);
+        let zone = config.zone()?;
         Ok(Self {
             client,
             session,
@@ -88,11 +92,17 @@ impl App {
             control,
             users: Mutex::default(),
             tasks: Tasks::default(),
+            cache: Cache::default(),
+            zone,
             ran: Mutex::default(),
             sent: Mutex::default(),
             assistant: OnceLock::new(),
             log_turn: Default::default(),
         })
+    }
+
+    pub fn now(&self) -> jiff::Zoned {
+        jiff::Zoned::now().with_time_zone(self.zone.clone())
     }
 
     pub fn is_reserved(&self, command: &str) -> bool {
@@ -154,7 +164,7 @@ impl App {
         users.insert(u.id(), (u, Instant::now()));
     }
 
-    async fn refetch(&self, m: &Message) -> Result<Option<Message>> {
+    pub async fn refetch(&self, m: &Message) -> Result<Option<Message>> {
         let chat = match m.peer_id().kind() {
             PeerKind::Channel => self.known_peer(m.peer_id()).await?,
             // Only used to compare IDs: outside of channels, messages are found by ID alone.

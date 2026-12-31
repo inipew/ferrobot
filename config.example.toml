@@ -5,6 +5,9 @@ api_hash = ""
 prefix = "."
 data_dir = "data"
 
+# Untuk night mode dan {jam}. Tanpa ini: zona waktu sistem (di VPS biasanya UTC).
+# timezone = "Asia/Jakarta"
+
 # proxy = "socks5://127.0.0.1:2080"
 
 # Bot helper untuk tombol (opsional). Buat di @BotFather, lalu aktifkan /setinline untuk bot itu.

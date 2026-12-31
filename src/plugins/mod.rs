@@ -7,8 +7,12 @@ mod content;
 pub mod core;
 mod files;
 mod filters;
+mod globals;
+mod greetings;
+mod guard;
 mod misc;
 mod warns;
+mod nightmode;
 mod notes;
 mod pmpermit;
 pub mod scripts;
@@ -22,6 +26,11 @@ pub fn all() -> Vec<Box<dyn Plugin>> {
         Box::new(pmpermit::PmPermit::default()),
         // Before notes, which hides the messages it answers.
         Box::new(afk::Afk::default()),
+        // Rules come before everything that would react to a message they remove.
+        Box::new(globals::Globals),
+        Box::new(guard::Guard::default()),
+        Box::new(greetings::Greetings::default()),
+        Box::new(nightmode::NightMode),
         Box::new(core::Core),
         Box::new(admin::Admin),
         Box::new(warns::Warns),

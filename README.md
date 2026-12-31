@@ -35,6 +35,10 @@ Tanpa bot, semua tetap jalan sebagai teks. Tombol hanya bereaksi ke akunmu.
 | --- | --- |
 | core | `help` `ping` `alive` `sudo` `alias` `unalias` `tasks` `cancel` `logs` `logchat` `restart` `shutdown` |
 | admin | `ban` `dban` `unban` `kick` `mute` `unmute` `lock` `unlock` `zombies` `promote` `demote` `admins` `pin` `unpin` `del` `purge` `purgeme` |
+| guard | `guard` `antiflood` `blacklist` `unblacklist` `cleanservice` `fsub` |
+| greetings | `setwelcome` `setgoodbye` `clearwelcome` `cleargoodbye` `greetings` |
+| nightmode | `nightmode` |
+| globals | `gban` `ungban` `gmute` `ungmute` `gkick` `glist` |
 | warns | `warn` `unwarn` `warns` `resetwarn` `warnset` |
 | notes | `save` `get` `notes` `clear`, atau cukup kirim `#nama` |
 | filters | `filter` `filters` `stop` `stopall` |
@@ -60,6 +64,24 @@ Target bisa lewat reply, `@username`, atau ID. Durasi: `30m`, `2h`, `7d`.
 - Beberapa variasi acak: pisahkan dengan `%%%`
 - `.filter hai, halo | Hai {name}` · `.filter =p | ...` hanya kalau pesannya persis `p`
 - `.filter judi, slot | {hapus}` menghapus pesannya
+
+## Penjaga grup
+
+`.guard` membuka panel untuk grup itu. Kamu harus admin dengan hak hapus pesan dan ban. Admin dan sudo user
+tidak pernah terkena.
+
+- `.antiflood 6/8 aksi mute 1h`: lebih dari 6 pesan dalam 8 detik. Album dihitung satu pesan.
+- `.blacklist judi, slot aksi warn`: berlaku juga untuk pesan yang diedit belakangan
+- `.cleanservice on`: hapus pesan join, keluar dan pin
+- `.fsub @channel`: anggota harus gabung dulu sebelum bisa menulis (kamu harus admin di channel itu)
+- `.nightmode 23:00 06:00`: tutup grup tiap malam, lalu kembalikan izin semula. Di VPS isi `timezone`
+  di config, karena jam sistemnya biasanya UTC.
+- `.setwelcome Halo {name}, selamat datang di {chat}`: tombol dan media bisa dipakai. Maksimal 5
+  sambutan per menit. Di grup besar Telegram tidak mengirim pesan join, jadi sambutan tidak muncul.
+- `.gban`, `.gmute`, `.gkick`: berlaku di semua grup yang kamu kelola. Orang di daftar gban atau gmute
+  juga ditindak begitu muncul di grupmu yang lain.
+
+Aksi: `hapus`, `warn`, `mute`, `mute 1h`, `kick`, `ban`.
 
 ## Chat log
 
@@ -164,7 +186,9 @@ async fn tekan(p: &Press) -> Result<Answer> {
 - `View::paged` membagi teks panjang menjadi halaman dengan tombol ◀️ ▶️
 - Data satu tombol maksimal 64 byte
 
-Untuk bereaksi ke pesan biasa, tambahkan `on_message` (contoh: `afk.rs`). API MTProto mentah tersedia
+Untuk bereaksi ke pesan biasa, tambahkan `on_message` (contoh: `afk.rs`). `on_edit` dipanggil untuk pesan
+orang lain yang diedit, dan `on_tick` tiap 20 detik untuk pekerjaan berjadwal (contoh: `nightmode.rs`).
+`src/groups.rs` berisi pengecekan admin, keanggotaan, dan tindakan (`Punish`). API MTProto mentah tersedia
 lewat `c.app.client.invoke(&tl::functions::…)`. Pesan yang dikirim bot atas inisiatif sendiri harus
 lewat `App::send`, supaya tidak terbaca sebagai command. Untuk data pengirim pakai `App::sender`, bukan
 `msg.sender()`: di PM, Telegram sering tidak menyertakannya.

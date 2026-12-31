@@ -28,6 +28,8 @@ pub const GROUP: i64 = 7000;
 /// The channel that the bot creates for its log.
 pub const LOG: i64 = 8000;
 pub const HELPER: i64 = 600;
+/// A public channel, @kanal, for the "must join" rule.
+pub const CHANNEL: i64 = 8100;
 const KEY: [u8; 256] = [9; 256];
 
 type Reply = Result<Vec<u8>, &'static str>;
@@ -57,7 +59,8 @@ pub struct World {
     /// `(user, rights)` of every change in the group.
     pub banned: Vec<(i64, tl::types::ChatBannedRights)>,
     pub default_rights: Option<tl::types::ChatBannedRights>,
-    channel_pts: i32,
+    /// Each channel counts its own updates.
+    channel_pts: HashMap<i64, i32>,
     pts: i32,
     last_id: i32,
     pub channels_made: usize,
@@ -68,6 +71,12 @@ pub struct World {
     /// What the helper bot turned them into.
     pub changed: Vec<(String, Buttons)>,
     pub toasts: Vec<String>,
+    /// Members of [`CHANNEL`].
+    pub members: Vec<i64>,
+    /// Admins of [`GROUP`] besides the owner.
+    pub admins: Vec<i64>,
+    /// How often the admin list was requested.
+    pub admin_lookups: usize,
     /// The bot's answer to the inline query, and who waits for it.
     inline: Option<tl::types::InputBotInlineResult>,
     waiting: Option<i64>,
@@ -157,7 +166,8 @@ fn chat(id: i64, title: &str, kind: u32) -> tl::enums::Chat {
     let mut buf = vec![];
     let mut b = |x: &[u8]| buf.extend_from_slice(x);
     tl::types::Channel::CONSTRUCTOR_ID.serialize(&mut b);
-    ((1u32 << kind) | (1 << 13)).serialize(&mut b);
+    // The owner created everything here.
+    (1 | (1u32 << kind) | (1 << 13)).serialize(&mut b);
     0u32.serialize(&mut b);
     id.serialize(&mut b);
     (id * 7).serialize(&mut b);
@@ -294,6 +304,12 @@ impl World {
         self.to_bot.as_ref().unwrap().send(u.to_bytes()).unwrap();
     }
 
+    fn next_channel_pts(&mut self, channel: i64, by: i32) -> i32 {
+        let pts = self.channel_pts.entry(channel).or_insert(1);
+        *pts += by;
+        *pts
+    }
+
     fn next_pts(&mut self) -> i32 {
         self.pts += 1;
         self.pts
@@ -353,8 +369,7 @@ impl World {
         m.media = media;
         self.messages.insert(id, m.clone());
         let new = if channel {
-            self.channel_pts += 1;
-            let pts = self.channel_pts;
+            let pts = self.next_channel_pts(to, 1);
             tl::types::UpdateNewChannelMessage { message: m.into(), pts, pts_count: 1 }.into()
         } else {
             let pts = self.next_pts();
@@ -489,9 +504,10 @@ impl World {
                 let r = call!(f::channels::DeleteMessages);
                 let n = r.id.len() as i32;
                 self.deleted.extend(r.id);
-                self.channel_pts += n;
+                let tl::enums::InputChannel::Channel(c) = r.channel else { panic!() };
+                let pts = self.next_channel_pts(c.channel_id, n);
                 Ok(bytes(&tl::enums::messages::AffectedMessages::Messages(
-                    tl::types::messages::AffectedMessages { pts: self.channel_pts, pts_count: n },
+                    tl::types::messages::AffectedMessages { pts, pts_count: n },
                 )))
             }
             f::channels::GetChannels::CONSTRUCTOR_ID => Ok(bytes(
@@ -520,6 +536,88 @@ impl World {
                     seq: 0,
                 })
                 .to_bytes())
+            }
+            f::channels::GetParticipants::CONSTRUCTOR_ID => {
+                let r = call!(f::channels::GetParticipants);
+                self.admin_lookups += 1;
+                let mut participants = vec![];
+                if r.offset == 0 {
+                    for id in self.admins.iter().chain([&ME]) {
+                        let mut buf = vec![];
+                        let mut b = |x: &[u8]| buf.extend_from_slice(x);
+                        tl::types::ChannelParticipantCreator::CONSTRUCTOR_ID.serialize(&mut b);
+                        0u32.serialize(&mut b);
+                        id.serialize(&mut b);
+                        tl::types::ChatAdminRights::CONSTRUCTOR_ID.serialize(&mut b);
+                        0u32.serialize(&mut b);
+                        participants.push(tl::enums::ChannelParticipant::from_bytes(&buf).unwrap());
+                    }
+                }
+                Ok(bytes(&tl::enums::channels::ChannelParticipants::Participants(
+                    tl::types::channels::ChannelParticipants {
+                        count: participants.len() as i32,
+                        participants,
+                        chats: vec![],
+                        users: self.users.values().cloned().collect(),
+                    },
+                )))
+            }
+            f::channels::GetParticipant::CONSTRUCTOR_ID => {
+                let r = call!(f::channels::GetParticipant);
+                let user = Self::peer(&r.participant);
+                let mut buf = vec![];
+                let mut b = |x: &[u8]| buf.extend_from_slice(x);
+                if user == ME {
+                    tl::types::ChannelParticipantCreator::CONSTRUCTOR_ID.serialize(&mut b);
+                    0u32.serialize(&mut b);
+                    user.serialize(&mut b);
+                    tl::types::ChatAdminRights::CONSTRUCTOR_ID.serialize(&mut b);
+                    0u32.serialize(&mut b);
+                } else if self.members.contains(&user) {
+                    tl::types::ChannelParticipant::CONSTRUCTOR_ID.serialize(&mut b);
+                    0u32.serialize(&mut b);
+                    user.serialize(&mut b);
+                    1i32.serialize(&mut b);
+                } else {
+                    return Err("USER_NOT_PARTICIPANT");
+                }
+                Ok(bytes(&tl::enums::channels::ChannelParticipant::Participant(
+                    tl::types::channels::ChannelParticipant {
+                        participant: tl::enums::ChannelParticipant::from_bytes(&buf).unwrap(),
+                        chats: vec![],
+                        users: vec![],
+                    },
+                )))
+            }
+            f::messages::GetDialogs::CONSTRUCTOR_ID => {
+                let mut buf = vec![];
+                let mut b = |x: &[u8]| buf.extend_from_slice(x);
+                tl::types::Dialog::CONSTRUCTOR_ID.serialize(&mut b);
+                0u32.serialize(&mut b);
+                tl::enums::Peer::Channel(tl::types::PeerChannel { channel_id: GROUP })
+                    .serialize(&mut b);
+                for _ in 0..7 {
+                    0i32.serialize(&mut b);
+                }
+                tl::types::PeerNotifySettings::CONSTRUCTOR_ID.serialize(&mut b);
+                0u32.serialize(&mut b);
+                Ok(bytes(&tl::enums::messages::Dialogs::Dialogs(tl::types::messages::Dialogs {
+                    dialogs: vec![tl::enums::Dialog::from_bytes(&buf).unwrap()],
+                    messages: vec![],
+                    chats: vec![group()],
+                    users: vec![],
+                })))
+            }
+            f::contacts::ResolveUsername::CONSTRUCTOR_ID
+                if call!(f::contacts::ResolveUsername).username == "kanal" =>
+            {
+                Ok(bytes(&tl::enums::contacts::ResolvedPeer::Peer(
+                    tl::types::contacts::ResolvedPeer {
+                        peer: tl::types::PeerChannel { channel_id: CHANNEL }.into(),
+                        chats: vec![chat(CHANNEL, "Kanal", 5)],
+                        users: vec![],
+                    },
+                )))
             }
             f::contacts::ResolveUsername::CONSTRUCTOR_ID => {
                 Ok(bytes(&tl::enums::contacts::ResolvedPeer::Peer(
@@ -854,7 +952,6 @@ impl Server {
         let (push, pushes) = mpsc::unbounded_channel();
         let world = Arc::new(Mutex::new(World {
             pts: 1,
-            channel_pts: 1,
             last_id: 9000,
             pack_limit: 120,
             to_user: Some(push.clone()),
@@ -926,6 +1023,20 @@ impl Server {
     }
 
     /// Delivers a full message, with the details of everyone involved.
+    /// Delivers "X joined" (or left) in [`GROUP`].
+    pub fn service(&self, id: i32, from: i64, action: tl::enums::MessageAction) {
+        let mut buf = vec![];
+        let mut b = |x: &[u8]| buf.extend_from_slice(x);
+        tl::types::MessageService::CONSTRUCTOR_ID.serialize(&mut b);
+        (1u32 << 8).serialize(&mut b);
+        id.serialize(&mut b);
+        tl::enums::Peer::User(tl::types::PeerUser { user_id: from }).serialize(&mut b);
+        tl::enums::Peer::Channel(tl::types::PeerChannel { channel_id: GROUP }).serialize(&mut b);
+        1i32.serialize(&mut b);
+        action.serialize(&mut b);
+        self.announce(tl::enums::Message::from_bytes(&buf).unwrap(), true, false);
+    }
+
     pub fn full(&self, m: tl::types::Message) {
         self.deliver(m, false);
     }
@@ -936,15 +1047,20 @@ impl Server {
     }
 
     fn deliver(&self, m: tl::types::Message, edit: bool) {
-        let mut w = self.world.lock().unwrap();
-        w.messages.insert(m.id, m.clone());
+        self.world.lock().unwrap().messages.insert(m.id, m.clone());
         let channel = matches!(m.peer_id, tl::enums::Peer::Channel(_));
-        let message = m.into();
+        self.announce(m.into(), channel, edit);
+    }
+
+    fn announce(&self, message: tl::enums::Message, channel: bool, edit: bool) {
+        let mut w = self.world.lock().unwrap();
         let update = if channel {
-            w.channel_pts += 1;
-            let pts = w.channel_pts;
-            assert!(!edit, "not needed yet");
-            tl::types::UpdateNewChannelMessage { message, pts, pts_count: 1 }.into()
+            let pts = w.next_channel_pts(GROUP, 1);
+            if edit {
+                tl::types::UpdateEditChannelMessage { message, pts, pts_count: 1 }.into()
+            } else {
+                tl::types::UpdateNewChannelMessage { message, pts, pts_count: 1 }.into()
+            }
         } else {
             let pts = w.next_pts();
             if edit {

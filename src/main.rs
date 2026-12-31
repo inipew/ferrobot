@@ -3,6 +3,7 @@ mod assistant;
 mod config;
 mod ctx;
 mod dispatch;
+mod groups;
 #[cfg(test)]
 mod dispatch_tests;
 #[cfg(test)]
@@ -201,6 +202,18 @@ async fn connected(
         .map_err(|e| anyhow!("{e}"))?;
     let mut tasks = JoinSet::new();
     let mut flush = tokio::time::interval(Duration::from_secs(30));
+    // One loop for all timed work, so that a slow round never overlaps the next one.
+    let ticker = tokio::spawn({
+        let app = app.clone();
+        async move {
+            let mut every = tokio::time::interval(Duration::from_secs(20));
+            every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                every.tick().await;
+                dispatch::tick(&app).await;
+            }
+        }
+    });
     let mut terminate = std::pin::pin!(terminated());
 
     let outcome = loop {
@@ -234,6 +247,7 @@ async fn connected(
     };
 
     info!("Berhenti…");
+    ticker.abort();
     let drain = async { while tasks.join_next().await.is_some() {} };
     let _ = tokio::time::timeout(Duration::from_secs(5), drain).await;
     if let Some(bot) = app.assistant.get() {

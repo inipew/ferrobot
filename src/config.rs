@@ -22,6 +22,9 @@ pub struct Config {
     /// Token of a helper bot from @BotFather, which makes buttons possible.
     #[serde(default)]
     pub bot_token: Option<String>,
+    /// Such as "Asia/Jakarta", for night mode and `{jam}`. Default: that of the system.
+    #[serde(default)]
+    pub timezone: Option<String>,
     /// Enables `.sh`. Anyone who can use your Telegram account can then run shell commands here.
     #[serde(default)]
     pub enable_shell: bool,
@@ -63,6 +66,7 @@ impl Config {
         }
         cfg.bot_token = cfg.bot_token.filter(|t| !t.trim().is_empty());
         cfg.validate()?;
+        cfg.zone()?;
         Ok(cfg)
     }
 
@@ -77,6 +81,14 @@ impl Config {
             bail!("prefix must be a symbol other than '#' (that one opens notes)");
         }
         Ok(())
+    }
+
+    pub fn zone(&self) -> Result<jiff::tz::TimeZone> {
+        match &self.timezone {
+            Some(name) => jiff::tz::TimeZone::get(name)
+                .with_context(|| format!("timezone tidak dikenal: {name}")),
+            None => Ok(jiff::tz::TimeZone::system()),
+        }
     }
 
     pub fn session_file(&self) -> PathBuf {

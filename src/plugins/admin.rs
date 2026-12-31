@@ -3,8 +3,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use grammers_client::tl;
-use grammers_session::types::PeerKind;
+use grammers_session::types::{PeerKind, PeerRef};
 
+use crate::app::App;
 use crate::cmd;
 use crate::ctx::{Ctx, Target, mention, split_first, topic_of};
 use crate::plugin::{Command, Plugin};
@@ -92,7 +93,7 @@ async fn dban(c: &Ctx) -> Result<()> {
     Ok(m.delete().await?)
 }
 
-type Rights = tl::types::ChatBannedRights;
+pub type Rights = tl::types::ChatBannedRights;
 
 type Switches = fn(&mut Rights) -> Vec<&mut bool>;
 
@@ -120,7 +121,7 @@ const LOCKS: [(&str, Switches); 8] = [
     ("info", |r| vec![&mut r.change_info]),
 ];
 
-fn set_lock(r: &mut Rights, kind: &str, on: bool) -> bool {
+pub fn set_lock(r: &mut Rights, kind: &str, on: bool) -> bool {
     let mut found = false;
     for (name, get) in LOCKS {
         if kind == name || kind == "semua" {
@@ -132,10 +133,10 @@ fn set_lock(r: &mut Rights, kind: &str, on: bool) -> bool {
 }
 
 /// What ordinary members may currently not do.
-async fn default_rights(c: &Ctx) -> Result<Rights> {
+pub async fn default_rights(app: &App, chat: PeerRef) -> Result<Rights> {
     use grammers_client::peer::Peer;
     use tl::Deserializable;
-    let raw = match c.app.client.resolve_peer(c.chat().await?).await? {
+    let raw = match app.client.resolve_peer(chat).await? {
         Peer::Group(g) => match g.raw {
             tl::enums::Chat::Chat(x) => x.default_banned_rights,
             tl::enums::Chat::Channel(x) => x.default_banned_rights,
@@ -150,28 +151,31 @@ async fn default_rights(c: &Ctx) -> Result<Rights> {
     })
 }
 
+pub async fn set_default_rights(app: &App, chat: PeerRef, rights: Rights) -> Result<()> {
+    let done = app
+        .client
+        .invoke(&tl::functions::messages::EditChatDefaultBannedRights {
+            peer: chat.into(),
+            banned_rights: rights.into(),
+        })
+        .await;
+    match done {
+        // Already in that state.
+        Err(e) if e.is("CHAT_NOT_MODIFIED") => Ok(()),
+        other => Ok(other.map(drop)?),
+    }
+}
+
 async fn change_lock(c: &Ctx, on: bool) -> Result<()> {
     need_group(c)?;
-    let mut rights = default_rights(c).await?;
+    let mut rights = default_rights(&c.app, c.chat().await?).await?;
     let kind = c.args.to_lowercase();
     if !kind.is_empty() || !on {
         if !set_lock(&mut rights, &kind, on) {
             let all: Vec<_> = LOCKS.iter().map(|(n, _)| *n).collect();
             bail!("jenis: {}, semua", all.join(", "));
         }
-        let done = c
-            .app
-            .client
-            .invoke(&tl::functions::messages::EditChatDefaultBannedRights {
-                peer: c.chat().await?.into(),
-                banned_rights: rights.clone().into(),
-            })
-            .await;
-        match done {
-            // Already in that state.
-            Err(e) if e.is("CHAT_NOT_MODIFIED") => {}
-            other => drop(other?),
-        }
+        set_default_rights(&c.app, c.chat().await?, rights.clone()).await?;
     }
     let mut out = String::from("<b>Izin anggota</b>");
     for (name, get) in LOCKS {
@@ -289,6 +293,7 @@ async fn promote(c: &Ctx) -> Result<()> {
         .manage_call(true)
         .rank(t.rest.clone())
         .await?;
+    c.app.cache.forget_admins(c.msg.peer_id()).await;
     c.say(format!("⬆️ {} sekarang admin", t.link())).await
 }
 
@@ -296,6 +301,7 @@ async fn demote(c: &Ctx) -> Result<()> {
     need_group(c)?;
     let t = c.other_target().await?;
     c.app.client.set_admin_rights(c.chat().await?, t.peer).await?;
+    c.app.cache.forget_admins(c.msg.peer_id()).await;
     c.say(format!("⬇️ {} bukan admin lagi", t.link())).await
 }
 
