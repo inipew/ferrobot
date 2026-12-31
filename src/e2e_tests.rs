@@ -1519,3 +1519,151 @@ async fn status_checks_everything() {
         assert!(t.contains("⚠️ Cookies") && t.contains("Ekspor cookies baru"), "{t}");
     }
 }
+
+async fn with_captcha() -> Server {
+    let s = start().await.with_helper().await;
+    let t = in_group_command(&s, 1, ".captcha on").await;
+    assert!(t.contains("✅ Aktif di grup ini") && t.contains("3m"), "{t}");
+    s
+}
+
+fn joins(s: &Server, id: i32, user: i64) {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+    s.world.lock().unwrap().joined.insert(user, now.as_secs() as i32 + 1);
+    s.service(id, user, MessageAction::ChatJoinedByRequest);
+}
+
+/// The right and a wrong button of the last question.
+fn choices(s: &Server) -> (String, String) {
+    let w = s.world.lock().unwrap();
+    let (_, text, keys) = w.shown.last().unwrap();
+    let pictures = [
+        ("🍎", "apel"), ("🐱", "kucing"), ("🚗", "mobil"), ("⚽", "bola"), ("🌙", "bulan"), ("🐟", "ikan"),
+        ("🏠", "rumah"), ("🌵", "kaktus"), ("🍌", "pisang"), ("✈️", "pesawat"), ("🎸", "gitar"), ("🐘", "gajah"),
+    ];
+    let right = pictures.iter().find(|p| text.contains(&format!("gambar {} ", p.1))).unwrap().0;
+    let all: Vec<_> = keys[..2].iter().flatten().collect();
+    assert_eq!(all.len(), 6);
+    let of = |yes: bool| all.iter().find(|b| (b.0 == right) == yes).unwrap().1.clone();
+    (of(true), of(false))
+}
+
+/// Whether the last change of rights allows writing and staying.
+fn free(s: &Server, user: i64) -> bool {
+    let w = s.world.lock().unwrap();
+    let last = w.banned.iter().rev().find(|b| b.0 == user);
+    last.is_none_or(|b| !b.1.send_messages && !b.1.view_messages)
+}
+
+#[tokio::test]
+async fn captcha_lets_people_in() {
+    let s = with_captcha().await;
+    s.app.store.set("welcome", &grammers_session::types::PeerId::channel(GROUP).unwrap().to_string(),
+        &serde_json::json!({"html": "Selamat datang {name}", "media": null})).unwrap();
+    joins(&s, 10, BUDI);
+    s.until("question", |w| w.shown.len() == 1).await;
+    s.settle().await;
+    assert!(!free(&s, BUDI));
+    assert!(s.sent_to(GROUP).is_empty(), "greeted only afterwards");
+    // What still arrives goes.
+    s.full(in_group(11, BUDI, "promo"));
+    s.until("removed", |w| w.deleted.contains(&11)).await;
+
+    let (right, wrong) = choices(&s);
+    assert!(right.len() <= 64);
+    s.press(SARI, &right);
+    s.until("not theirs", |w| w.toasts.iter().any(|t| t.contains("bukan untukmu"))).await;
+    s.press(SARI, &format!("{}:ok", right.rsplit_once(':').unwrap().0));
+    s.until("not an admin", |w| w.toasts.iter().any(|t| t.contains("hanya untuk admin"))).await;
+    s.press(BUDI, &wrong);
+    s.until("second try", |w| w.toasts.iter().any(|t| t.contains("Sisa kesempatan: 1"))).await;
+    s.press(BUDI, &right);
+    s.until("in", |w| w.toasts.iter().any(|t| t.contains("Terverifikasi"))).await;
+    assert!(free(&s, BUDI));
+    assert!(s.sent_to(GROUP)[0].contains("Selamat datang Budi"));
+    assert_eq!(s.world.lock().unwrap().deleted.len(), 2, "the question is gone");
+    s.full(in_group(12, BUDI, "halo semua"));
+    s.settle().await;
+    let w = s.world.lock().unwrap();
+    assert!(!w.deleted.contains(&12) && w.shown.len() == 1);
+}
+
+#[tokio::test]
+async fn captcha_removes_those_who_fail() {
+    let s = with_captcha().await;
+    joins(&s, 10, BUDI);
+    s.until("question", |w| w.shown.len() == 1).await;
+    s.settle().await;
+    let (_, wrong) = choices(&s);
+    s.press(BUDI, &wrong);
+    s.until("first", |w| w.toasts.len() == 1).await;
+    s.press(BUDI, &wrong);
+    s.until("kicked", |w| w.banned.iter().any(|b| b.0 == BUDI && b.1.view_messages)).await;
+
+    // Time is up for Sari. The bot was off for long when Budi's time ran out: asked again.
+    joins(&s, 20, SARI);
+    s.until("question", |w| w.shown.len() == 2).await;
+    s.settle().await;
+    let key = s.app.store.keys("captcha:wait")[0].clone();
+    let shift = |by: i64| {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+        s.app.store.update("captcha:wait", &key, |v: &mut serde_json::Value| v["until"] = (now - by).into()).unwrap();
+    };
+    shift(5000);
+    crate::dispatch::tick(&s.app).await;
+    s.until("asked again", |w| w.shown.len() == 3).await;
+    s.settle().await;
+    shift(5);
+    crate::dispatch::tick(&s.app).await;
+    s.until("kicked", |w| w.banned.iter().any(|b| b.0 == SARI && b.1.view_messages)).await;
+    assert!(s.app.store.keys("captcha:wait").is_empty());
+}
+
+#[tokio::test]
+async fn captcha_spares_others() {
+    let s = with_captcha().await;
+    s.world.lock().unwrap().admins = vec![SARI];
+    // Added by an admin.
+    s.world.lock().unwrap().joined.insert(BUDI, i32::MAX);
+    s.service(10, SARI, MessageAction::ChatAddUser(MessageActionChatAddUser { users: vec![BUDI] }));
+    s.settle().await;
+    s.full(in_group(11, BUDI, "halo"));
+    // A bot, and someone who has been here for long.
+    joins(&s, 12, BOT);
+    s.add_user(900, "Lama", false, false);
+    s.world.lock().unwrap().joined.insert(900, 1);
+    s.full(in_group(13, 900, "halo"));
+    // Muted by an admin: joining again must not lift that.
+    s.add_user(901, "Bandel", false, false);
+    let mute = grammers_client::tl::types::ChatBannedRights { send_messages: true, ..rights() };
+    s.world.lock().unwrap().banned.push((901, mute));
+    joins(&s, 14, 901);
+    s.settle().await;
+    let w = s.world.lock().unwrap();
+    assert!(w.shown.is_empty() && w.banned.len() == 1 && w.deleted.is_empty(), "{:?}", w.shown);
+}
+
+fn rights() -> grammers_client::tl::types::ChatBannedRights {
+    use grammers_client::tl::Deserializable;
+    grammers_client::tl::types::ChatBannedRights::from_bytes(&[0; 8]).unwrap()
+}
+
+#[tokio::test]
+async fn captcha_works_without_join_messages_and_limits_raids() {
+    let s = with_captcha().await;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i32;
+    s.world.lock().unwrap().joined.insert(BUDI, now + 1);
+    s.full(in_group(10, BUDI, "promo"));
+    s.until("asked", |w| w.shown.len() == 1 && w.deleted.contains(&10)).await;
+    for n in 0..8 {
+        s.add_user(1000 + n, "Raid", false, false);
+        joins(&s, 20 + n as i32, 1000 + n);
+    }
+    s.until("all muted", |w| w.banned.len() == 9).await;
+    s.settle().await;
+    assert_eq!(s.world.lock().unwrap().shown.len(), 5);
+    in_group_command(&s, 40, ".captcha off").await;
+    crate::dispatch::tick(&s.app).await;
+    s.until("released", |w| w.banned.len() == 18).await;
+    assert!(free(&s, BUDI) && free(&s, 1007));
+}

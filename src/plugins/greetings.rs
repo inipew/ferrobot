@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -7,11 +7,13 @@ use async_trait::async_trait;
 use grammers_client::message::Message;
 use grammers_client::peer::Peer;
 use grammers_client::tl;
-use grammers_session::types::PeerId;
+use grammers_session::types::{PeerId, PeerRef};
 use tracing::info;
 
 use super::admin::need_group;
+use super::captcha;
 use super::content::Content;
+use crate::app::App;
 use crate::cmd;
 use crate::ctx::{Ctx, peer_name};
 use crate::plugin::{Command, Event, Flow, Plugin};
@@ -38,10 +40,33 @@ pub fn joined(m: &Message) -> Vec<PeerId> {
     }
 }
 
-fn left(m: &Message) -> Option<PeerId> {
+pub fn left(m: &Message) -> Option<PeerId> {
     match m.action() {
         Some(tl::enums::MessageAction::ChatDeleteUser(a)) => PeerId::user(a.user_id),
         _ => None,
+    }
+}
+
+async fn greet(
+    app: &Arc<App>,
+    content: &Content,
+    chat: PeerRef,
+    title: &str,
+    id: PeerId,
+) -> Result<()> {
+    let Ok(p) = app.known_peer(id).await else { return Ok(()) };
+    let Peer::User(user) = app.client.resolve_peer(p).await? else { return Ok(()) };
+    if user.is_bot() || user.deleted() {
+        return Ok(());
+    }
+    content.send_about(app, chat, None, Some(&user), title).await
+}
+
+/// Greets someone after the captcha, if the group has a greeting.
+pub async fn welcome(app: &Arc<App>, chat: PeerRef, title: &str, id: PeerId) -> Result<()> {
+    match app.store.get::<Content>(WELCOME, &chat.id.to_string()) {
+        Some(content) => greet(app, &content, chat, title, id).await,
+        None => Ok(()),
     }
 }
 
@@ -93,22 +118,14 @@ impl Plugin for Greetings {
         let chat = app.chat_of(m).await?;
         let title = m.peer().map(peer_name).unwrap_or_default();
         for id in people.into_iter().filter(|id| *id != app.me.id) {
+            if ns == WELCOME && captcha::waiting(app, chat.id, id) {
+                continue;
+            }
             if !self.may_send(chat.id) {
                 info!("terlalu banyak anggota baru di {key}, sambutan dilewati");
                 break;
             }
-            let user = match app.known_peer(id).await {
-                Ok(p) => match app.client.resolve_peer(p).await? {
-                    Peer::User(u) => Some(u),
-                    _ => None,
-                },
-                Err(_) => None,
-            };
-            let Some(user) = user else { continue };
-            if user.is_bot() || user.deleted() {
-                continue;
-            }
-            content.send_about(app, chat, None, Some(&user), &title).await?;
+            greet(app, &content, chat, &title, id).await?;
         }
         Ok(Flow::Continue)
     }

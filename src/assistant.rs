@@ -179,14 +179,14 @@ impl Assistant {
             .copied()
     }
 
-    /// Posts a view with buttons as the user.
+    /// Posts a view with buttons as the user. Returns the ID of the message.
     pub async fn show(
         &self,
         app: &App,
         chat: PeerRef,
         reply_to: Option<i32>,
         view: &View,
-    ) -> Result<()> {
+    ) -> Result<Option<i32>> {
         view.keys.markup()?;
         let bot = self.peer(app).await?;
         let query = format!("{:016x}", fastrand::u64(..));
@@ -205,7 +205,9 @@ impl Assistant {
         lock().remove(&query);
         let tl::enums::messages::BotResults::Results(r) = results?;
         let id = r.results.first().context("bot asisten tidak menjawab")?.id();
-        app.client
+        let random_id = fastrand::i64(..);
+        let sent = app
+            .client
             .invoke(&tl::functions::messages::SendInlineBotResult {
                 silent: false,
                 background: false,
@@ -227,7 +229,7 @@ impl Assistant {
                     }
                     .into()
                 }),
-                random_id: fastrand::i64(..),
+                random_id,
                 query_id: r.query_id,
                 id,
                 schedule_date: None,
@@ -236,7 +238,15 @@ impl Assistant {
                 allow_paid_stars: None,
             })
             .await?;
-        Ok(())
+        let updates = match sent {
+            tl::enums::Updates::Updates(u) => u.updates,
+            tl::enums::Updates::Combined(u) => u.updates,
+            _ => vec![],
+        };
+        Ok(updates.into_iter().find_map(|u| match u {
+            tl::enums::Update::MessageId(x) if x.random_id == random_id => Some(x.id),
+            _ => None,
+        }))
     }
 
     async fn on_query(&self, app: &App, q: InlineQuery, turn: u64) -> Result<()> {

@@ -55,6 +55,7 @@ Setiap orang dibatasi 20 pesan per menit. Mengganti `bot_token` ke bot lain bera
 | core | `help` `ping` `alive` `sudo` `alias` `unalias` `tasks` `cancel` `logs` `logchat` `restart` `shutdown` |
 | admin | `ban` `dban` `unban` `kick` `mute` `unmute` `lock` `unlock` `zombies` `promote` `demote` `admins` `pin` `unpin` `del` `purge` `purgeme` |
 | guard | `guard` `antiflood` `blacklist` `unblacklist` `cleanservice` `fsub` |
+| captcha | `captcha` |
 | greetings | `setwelcome` `setgoodbye` `clearwelcome` `cleargoodbye` `greetings` |
 | nightmode | `nightmode` |
 | globals | `gban` `ungban` `gmute` `ungmute` `gkick` `glist` |
@@ -108,6 +109,10 @@ tidak pernah terkena.
 - `.antiflood 6/8 aksi mute 1h`: lebih dari 6 pesan dalam 8 detik. Album dihitung satu pesan.
 - `.blacklist judi, slot aksi warn`: berlaku juga untuk pesan yang diedit belakangan
 - `.cleanservice on`: hapus pesan join, keluar dan pin
+- `.captcha on 3m`: anggota baru dibisukan sampai menekan gambar yang diminta. Salah dua kali atau
+  waktunya habis berarti dikeluarkan, tapi boleh gabung lagi. Yang ditambahkan admin langsung lolos, dan
+  admin bisa menekan "Loloskan". Sambutan dikirim setelah lolos. Butuh bot asisten, dan grupnya harus
+  mengizinkan pesan inline.
 - `.fsub @channel`: anggota harus gabung dulu sebelum bisa menulis (kamu harus admin di channel itu)
 - `.nightmode 23:00 06:00`: tutup grup tiap malam, lalu kembalikan izin semula. Di VPS isi `timezone`
   di config, karena jam sistemnya biasanya UTC.

@@ -162,7 +162,7 @@ impl Ctx {
             && let Some(bot) = self.app.assistant.get()
         {
             match bot.show(&self.app, self.chat().await?, self.anchor(), &view).await {
-                Ok(()) => return self.delete_command().await,
+                Ok(_) => return self.delete_command().await,
                 Err(e) => tracing::warn!("tombol tidak bisa ditampilkan di sini: {e:#}"),
             }
         }

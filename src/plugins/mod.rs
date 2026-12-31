@@ -5,6 +5,7 @@ mod ai;
 mod archive;
 mod afk;
 mod backup;
+mod captcha;
 mod clips;
 mod botpm;
 pub mod content;
@@ -45,6 +46,8 @@ pub fn all() -> Vec<Box<dyn Plugin>> {
         // Rules come before everything that would react to a message they remove.
         Box::new(globals::Globals),
         Box::new(guard::Guard::default()),
+        // Before greetings, which wait for it.
+        Box::new(captcha::Captcha::default()),
         Box::new(greetings::Greetings::default()),
         Box::new(nightmode::NightMode),
         Box::new(taglog::TagLog),

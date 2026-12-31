@@ -108,7 +108,7 @@ async fn wspr(c: &Ctx) -> Result<()> {
     }
     let at = c.app.now().timestamp().as_second();
     let w = Whisper { id: Some(t.peer.id), username: None, text: t.rest, at };
-    bot.show(&c.app, c.chat().await?, c.anchor(), &save(&c.app, w, &t.name)?).await
+    bot.show(&c.app, c.chat().await?, c.anchor(), &save(&c.app, w, &t.name)?).await.map(drop)
 }
 
 async fn open(p: &Press) -> Result<Answer> {

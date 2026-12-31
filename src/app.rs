@@ -291,7 +291,7 @@ impl App {
             && let Some(bot) = self.assistant.get()
         {
             match bot.show(self, chat, reply_to, view).await {
-                Ok(()) => return Ok(()),
+                Ok(_) => return Ok(()),
                 Err(e) => tracing::warn!("tombol tidak bisa ditampilkan di sini: {e:#}"),
             }
         }

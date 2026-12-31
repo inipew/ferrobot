@@ -96,6 +96,8 @@ pub struct World {
     pub profile_changes: usize,
     /// Members of [`CHANNEL`].
     pub members: Vec<i64>,
+    /// When people joined [`GROUP`].
+    pub joined: HashMap<i64, i32>,
     /// Admins of [`GROUP`] besides the owner.
     pub admins: Vec<i64>,
     /// How often the admin list was requested.
@@ -737,11 +739,25 @@ impl World {
                     user.serialize(&mut b);
                     tl::types::ChatAdminRights::CONSTRUCTOR_ID.serialize(&mut b);
                     0u32.serialize(&mut b);
-                } else if self.members.contains(&user) {
+                } else if let Some(rights) = self
+                    .banned
+                    .iter()
+                    .rev()
+                    .find(|x| x.0 == user)
+                    .map(|x| x.1.clone())
+                    .filter(|x| x.send_messages && self.joined.contains_key(&user))
+                {
+                    tl::types::ChannelParticipantBanned::CONSTRUCTOR_ID.serialize(&mut b);
+                    0u32.serialize(&mut b);
+                    tl::enums::Peer::User(tl::types::PeerUser { user_id: user }).serialize(&mut b);
+                    ME.serialize(&mut b);
+                    1i32.serialize(&mut b);
+                    tl::enums::ChatBannedRights::Rights(rights).serialize(&mut b);
+                } else if self.members.contains(&user) || self.joined.contains_key(&user) {
                     tl::types::ChannelParticipant::CONSTRUCTOR_ID.serialize(&mut b);
                     0u32.serialize(&mut b);
                     user.serialize(&mut b);
-                    1i32.serialize(&mut b);
+                    self.joined.get(&user).copied().unwrap_or(1).serialize(&mut b);
                 } else {
                     return Err("USER_NOT_PARTICIPANT");
                 }
@@ -853,7 +869,16 @@ impl World {
                 assert_eq!(x.id, r.id);
                 let tl::enums::InputBotInlineMessage::Text(t) = x.send_message else { panic!() };
                 self.shown.push((Self::peer(&r.peer), t.message, buttons(t.reply_markup)));
-                Ok(no_updates())
+                self.last_id += 1;
+                let id = tl::types::UpdateMessageId { id: self.last_id, random_id: r.random_id };
+                Ok(tl::enums::Updates::Updates(tl::types::Updates {
+                    updates: vec![id.into()],
+                    users: vec![],
+                    chats: vec![],
+                    date: 1,
+                    seq: 0,
+                })
+                .to_bytes())
             }
             f::messages::EditInlineBotMessage::CONSTRUCTOR_ID => {
                 assert!(bot);
