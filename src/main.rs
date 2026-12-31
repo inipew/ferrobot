@@ -1,5 +1,6 @@
 mod app;
 mod assistant;
+mod botchat;
 mod config;
 mod ctx;
 mod dispatch;

@@ -1229,3 +1229,152 @@ async fn saved_messages_keep_their_characters() {
     s.until("sent", |w| !w.sent.is_empty()).await;
     assert_eq!(s.sent_to(BUDI)[0], format!("{MARK}if a < b && c > d {{ <b>x</b> }}"));
 }
+
+/// The helper bot gets a private message with this text.
+fn to_bot(s: &Server, id: i32, from: i64, text: &str) {
+    s.write_to_bot(from, message(id, from, false, text));
+}
+
+async fn relaying() -> Server {
+    let s = start().await.with_helper().await;
+    s.world.lock().unwrap().started = true;
+    s.full(message(1, ME, false, ".botpm on"));
+    s.until("panel", |w| w.shown.len() == 1).await;
+    s.world.lock().unwrap().told.clear();
+    s
+}
+
+#[tokio::test]
+async fn helper_bot_passes_messages_both_ways() {
+    let s = relaying().await;
+    to_bot(&s, 50, BUDI, "halo, .sh id");
+    s.until("first", |w| w.forwarded.len() == 1).await;
+    to_bot(&s, 51, BUDI, "masih ada?");
+    s.until("second", |w| w.forwarded.len() == 2).await;
+    let here = {
+        let w = s.world.lock().unwrap();
+        assert_eq!(w.told.len(), 1, "introduced once");
+        assert!(w.told[0].0.contains("Budi") && w.told[0].0.contains("@budi"), "{:?}", w.told[0]);
+        assert_eq!(w.told[0].1[0][0].1, format!("botban:{BUDI}"));
+        assert_eq!((w.forwarded[0].0, w.forwarded[1].0), (50, 51));
+        w.forwarded[0].1
+    };
+
+    // Answers go to the message they belong to, also with a file.
+    s.write_to_bot(ME, replying(message(60, ME, false, "ada, 1 < 2"), here));
+    s.until("answer", |w| w.bot_sent.len() == 1).await;
+    let mut m = replying(message(61, ME, false, "ini"), here);
+    m.media = Some(document(77, "x/y", 1, vec![]));
+    s.write_to_bot(ME, m);
+    s.until("file", |w| w.bot_sent.len() == 2).await;
+    {
+        let w = s.world.lock().unwrap();
+        let a = &w.bot_sent[0];
+        assert_eq!((a.to, a.text.as_str(), a.reply_to), (BUDI, &*format!("{MARK}ada, 1 < 2"), Some(50)));
+        assert_eq!((w.bot_sent[1].file, w.bot_sent[1].to), (Some(77), BUDI));
+    }
+
+    // Commands of the account are not for Budi, and a message for nobody is refused.
+    s.write_to_bot(ME, replying(message(62, ME, false, ".sh cat rahasia"), here));
+    to_bot(&s, 63, ME, "untuk siapa ini");
+    s.until("hint", |w| w.told.iter().any(|t| t.0.contains("Reply ke pesan orangnya"))).await;
+    s.write_to_bot(ME, replying(message(64, ME, false, "/ban"), here));
+    s.until("banned", |w| w.told.iter().any(|t| t.0.contains("diblokir dari bot"))).await;
+    to_bot(&s, 52, BUDI, "halo?");
+    s.settle().await;
+    let w = s.world.lock().unwrap();
+    assert_eq!((w.bot_sent.len(), w.forwarded.len()), (2, 2));
+}
+
+#[tokio::test]
+async fn results_of_commands_are_not_replies_in_the_helper_chat() {
+    let s = relaying().await;
+    // The owner runs `.get` as a reply to a forwarded message there.
+    command(&s, 2, ".save x rahasia").await;
+    let mut m = replying(message(3, 600, true, ".get x"), 1);
+    m.from_id = None;
+    s.add_user(600, "Asisten", false, true);
+    s.full(m);
+    s.until("sent", |w| w.sent.iter().any(|x| x.0 == 600)).await;
+    let bot = s.app.assistant.get().unwrap().id;
+    let raw = s.app.client.get_messages_by_id(bot.to_ambient_ref(), &[3]).await.unwrap();
+    let c = crate::ctx::Ctx::new(s.app.clone(), raw[0].clone().unwrap(), true, String::new());
+    assert_eq!(c.anchor(), None);
+}
+
+#[tokio::test]
+async fn relay_needs_start_and_is_off_by_default() {
+    let s = start().await.with_helper().await;
+    assert!(command(&s, 1, ".botpm on").await.contains("tekan Start dulu"));
+    for (id, text) in [(50, "halo"), (51, "/start"), (52, "/apa")] {
+        to_bot(&s, id, BUDI, text);
+    }
+    s.settle().await;
+    let w = s.world.lock().unwrap();
+    assert!(w.bot_sent.is_empty() && w.forwarded.is_empty(), "{:?}", w.bot_sent);
+}
+
+#[tokio::test]
+async fn helper_bot_ignores_floods() {
+    let s = relaying().await;
+    for id in 50..80 {
+        to_bot(&s, id, BUDI, "spam");
+    }
+    s.until("warning", |w| w.bot_sent.len() == 1).await;
+    s.settle().await;
+    let w = s.world.lock().unwrap();
+    assert!(w.bot_sent[0].text.contains("Terlalu cepat") && w.bot_sent.len() == 1);
+    assert_eq!(w.forwarded.len(), 20);
+}
+
+#[tokio::test]
+async fn helper_bot_has_custom_commands() {
+    let s = start().await.with_helper().await;
+    let t = command(&s, 1, ".botcmd /Harga Halo {name}\n[[Situs | https://a.b]]").await;
+    assert!(t.contains("/harga tersimpan"), "{t}");
+    assert!(command(&s, 2, ".botcmd ban x").await.contains("sudah dipakai"));
+    s.until("list", |w| w.bot_commands == [("harga".into(), "Halo {name}".into())]).await;
+    to_bot(&s, 50, BUDI, "/harga@asisten_bot");
+    s.until("answer", |w| w.bot_sent.len() == 1).await;
+    {
+        let w = s.world.lock().unwrap();
+        assert_eq!(w.bot_sent[0].text, format!("{MARK}Halo Budi"));
+        assert_eq!(w.bot_sent[0].keys, [[("Situs".to_string(), "https://a.b".to_string())]]);
+    }
+    command(&s, 3, ".delbotcmd harga").await;
+    s.until("empty list", |w| w.bot_commands.is_empty()).await;
+    to_bot(&s, 51, BUDI, "/harga");
+    s.settle().await;
+    assert_eq!(s.world.lock().unwrap().bot_sent.len(), 1);
+}
+
+#[tokio::test]
+async fn files_are_shared_by_link() {
+    let s = start().await.with_helper().await;
+    let mut m = message(1, ME, false, "a < b");
+    m.media = Some(document(42, "x/y", 1, vec![]));
+    s.full(m);
+    s.full(replying(message(2, ME, false, ".share"), 1));
+    s.until("link", |w| w.edits.last().is_some_and(|e| e.contains("https://t.me/asisten_bot?start="))).await;
+    let edit = s.world.lock().unwrap().edits.last().unwrap().clone();
+    let code = edit.rsplit("start=").next().unwrap().trim().to_string();
+    assert_eq!(code.len(), 24);
+    s.full(message(3, ME, false, "kedua"));
+    s.full(replying(message(4, ME, false, &format!(".share {code}")), 3));
+    s.until("two", |w| w.edits.last().is_some_and(|e| e.contains("Berisi 2 pesan"))).await;
+
+    to_bot(&s, 50, BUDI, &format!("/start {code}"));
+    s.until("both", |w| w.bot_sent.len() == 2).await;
+    {
+        let w = s.world.lock().unwrap();
+        assert_eq!((w.bot_sent[0].to, w.bot_sent[0].file), (BUDI, Some(42)));
+        assert_eq!(w.bot_sent[0].text, format!("{MARK}a < b"));
+        assert_eq!((w.bot_sent[1].text.as_str(), w.bot_sent[1].file), (&*format!("{MARK}kedua"), None));
+    }
+    s.settle().await;
+    assert!(command(&s, 5, ".shares").await.contains("2 pesan, dibuka 1×"));
+    command(&s, 6, &format!(".unshare https://t.me/asisten_bot?start={code}")).await;
+    to_bot(&s, 51, BUDI, &format!("/start {code}"));
+    s.until("gone", |w| w.bot_sent.len() == 3).await;
+    assert!(s.world.lock().unwrap().bot_sent[2].text.contains("tidak berlaku"));
+}

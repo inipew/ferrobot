@@ -83,6 +83,14 @@ pub struct World {
     /// What the helper bot wrote to the owner. Fails until the owner has pressed Start.
     pub told: Vec<(String, Buttons)>,
     pub started: bool,
+    /// What the helper bot sent to others: user, text, buttons, file, replied message.
+    pub bot_sent: Vec<BotSent>,
+    /// Messages the helper bot forwarded to the owner, with their new IDs.
+    pub forwarded: Vec<(i32, i32)>,
+    /// Private messages as the helper bot sees them.
+    bot_box: HashMap<i32, tl::types::Message>,
+    bot_pts: i32,
+    pub bot_commands: Vec<(String, String)>,
     pub last_name: String,
     pub bio: String,
     pub profile_changes: usize,
@@ -107,6 +115,15 @@ pub struct Sent {
     pub mime: String,
     pub attributes: Vec<tl::enums::DocumentAttribute>,
     pub thumb: Option<Vec<u8>>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct BotSent {
+    pub to: i64,
+    pub text: String,
+    pub keys: Buttons,
+    pub file: Option<i64>,
+    pub reply_to: Option<i32>,
 }
 
 /// Rows of `(label, data or link)`.
@@ -310,6 +327,21 @@ fn config() -> Vec<u8> {
 
 const OWN_FILE: i64 = 5555;
 
+/// Bots may leave out the access hash.
+fn bot_target(p: &tl::enums::InputPeer) -> i64 {
+    match p {
+        tl::enums::InputPeer::User(u) => u.user_id,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn replied(r: Option<tl::enums::InputReplyTo>) -> Option<i32> {
+    match r? {
+        tl::enums::InputReplyTo::Message(m) => Some(m.reply_to_msg_id),
+        other => panic!("{other:?}"),
+    }
+}
+
 impl World {
     fn ask_bot(&self, from: i64, query: &str) {
         self.tell_bot(
@@ -334,6 +366,36 @@ impl World {
             seq: 0,
         });
         self.to_bot.as_ref().unwrap().send(u.to_bytes()).unwrap();
+    }
+
+    /// A private message to the helper bot. Real IDs differ between accounts, too.
+    fn write_to_bot(&mut self, mut m: tl::types::Message, from: i64) {
+        m.out = false;
+        m.peer_id = tl::types::PeerUser { user_id: from }.into();
+        self.bot_box.insert(m.id, m.clone());
+        self.bot_pts += 1;
+        let pts = self.bot_pts;
+        self.tell_bot(
+            tl::types::UpdateNewMessage { message: m.into(), pts, pts_count: 1 }.into(),
+        );
+    }
+
+    /// The answer to something the helper bot sent.
+    fn bot_wrote(&mut self, to: i64, text: &str, random_id: i64) -> (i32, Reply) {
+        self.last_id += 1;
+        self.bot_pts += 1;
+        let (id, pts) = (self.last_id, self.bot_pts);
+        let m = message(id, to, true, text);
+        self.bot_box.insert(id, m.clone());
+        let new = tl::types::UpdateNewMessage { message: m.into(), pts, pts_count: 1 }.into();
+        let u = tl::enums::Updates::Updates(tl::types::Updates {
+            updates: vec![tl::types::UpdateMessageId { id, random_id }.into(), new],
+            users: self.users.values().cloned().collect(),
+            chats: vec![],
+            date: 1,
+            seq: 0,
+        });
+        (id, Ok(u.to_bytes()))
     }
 
     fn next_channel_pts(&mut self, channel: i64, by: i32) -> i32 {
@@ -449,7 +511,7 @@ impl World {
             INVOKE_WITH_LAYER => Ok(config()),
             f::updates::GetState::CONSTRUCTOR_ID => {
                 Ok(bytes(&tl::enums::updates::State::State(tl::types::updates::State {
-                    pts: self.pts,
+                    pts: if bot { self.bot_pts } else { self.pts },
                     qts: 0,
                     date: 1,
                     seq: 0,
@@ -467,14 +529,15 @@ impl World {
                 } else {
                     call!(f::channels::GetMessages).id
                 };
+                let messages = if bot { &self.bot_box } else { &self.messages };
                 let found = wanted
                     .iter()
                     .filter_map(|x| match x {
-                        tl::enums::InputMessage::Id(x) => self.messages.get(&x.id).cloned(),
+                        tl::enums::InputMessage::Id(x) => messages.get(&x.id).cloned(),
                         tl::enums::InputMessage::ReplyTo(x) => {
-                            match self.messages.get(&x.id)?.reply_to.as_ref()? {
+                            match messages.get(&x.id)?.reply_to.as_ref()? {
                                 tl::enums::MessageReplyHeader::Header(h) => {
-                                    self.messages.get(&h.reply_to_msg_id?).cloned()
+                                    messages.get(&h.reply_to_msg_id?).cloned()
                                 }
                                 _ => None,
                             }
@@ -501,24 +564,18 @@ impl World {
             f::messages::SendMessage::CONSTRUCTOR_ID => {
                 let r = call!(f::messages::SendMessage);
                 if bot {
-                    if !self.started {
+                    let to = bot_target(&r.peer);
+                    let keys = buttons(r.reply_markup);
+                    if to != ME {
+                        let reply_to = replied(r.reply_to);
+                        let text = r.message.clone();
+                        self.bot_sent.push(BotSent { to, text, keys, file: None, reply_to });
+                    } else if !self.started {
                         return Err("PEER_ID_INVALID");
+                    } else {
+                        self.told.push((r.message.clone(), keys));
                     }
-                    self.told.push((r.message, buttons(r.reply_markup)));
-                    let pts = self.next_pts();
-                    return Ok(tl::enums::Updates::UpdateShortSentMessage(
-                        tl::types::UpdateShortSentMessage {
-                            out: true,
-                            id: 1,
-                            pts,
-                            pts_count: 1,
-                            date: 1,
-                            media: None,
-                            entities: None,
-                            ttl_period: None,
-                        },
-                    )
-                    .to_bytes());
+                    return self.bot_wrote(to, &r.message, r.random_id).1;
                 }
                 if let Some(date) = r.schedule_date {
                     let to = Self::peer(&r.peer);
@@ -569,10 +626,27 @@ impl World {
                     },
                     _ => OWN_FILE,
                 };
+                if bot {
+                    let (to, text) = (bot_target(&r.peer), r.message.clone());
+                    let (keys, reply_to) = (buttons(r.reply_markup), replied(r.reply_to));
+                    self.bot_sent.push(BotSent { to, text, keys, file: Some(id), reply_to });
+                    return self.bot_wrote(to, &r.message, r.random_id).1;
+                }
+                if Self::peer(&r.peer) == HELPER {
+                    let mut m = message(self.last_id + 5000, ME, false, &r.message);
+                    m.media = Some(document(id, "x/y", 1, vec![]));
+                    self.write_to_bot(m, ME);
+                }
                 self.sent(&r.peer, r.message, Some(document(id, "x/y", 1, vec![])), r.random_id)
             }
             f::messages::ForwardMessages::CONSTRUCTOR_ID => {
                 let r = call!(f::messages::ForwardMessages);
+                if bot {
+                    let text = self.bot_box[&r.id[0]].message.clone();
+                    let (id, reply) = self.bot_wrote(bot_target(&r.to_peer), &text, r.random_id[0]);
+                    self.forwarded.push((r.id[0], id));
+                    return reply;
+                }
                 let m = self.messages[&r.id[0]].clone();
                 self.sent(&r.to_peer, m.message, m.media, r.random_id[0])
             }
@@ -790,6 +864,13 @@ impl World {
             f::messages::SetBotCallbackAnswer::CONSTRUCTOR_ID => {
                 let r = call!(f::messages::SetBotCallbackAnswer);
                 self.toasts.extend(r.message);
+                Ok(bytes(&true))
+            }
+            f::bots::SetBotCommands::CONSTRUCTOR_ID => {
+                let list = call!(f::bots::SetBotCommands).commands.into_iter();
+                self.bot_commands = list
+                    .map(|tl::enums::BotCommand::Command(c)| (c.command, c.description))
+                    .collect();
                 Ok(bytes(&true))
             }
             f::help::GetNearestDc::CONSTRUCTOR_ID => {
@@ -1096,6 +1177,11 @@ impl Server {
         );
     }
 
+    /// Someone writes to the helper bot.
+    pub fn write_to_bot(&self, from: i64, m: tl::types::Message) {
+        self.world.lock().unwrap().write_to_bot(m, from);
+    }
+
     /// Someone types `@asisten_bot query`.
     pub fn inline_query(&self, from: i64, query: &str) {
         self.world.lock().unwrap().ask_bot(from, query);
@@ -1108,6 +1194,7 @@ impl Server {
         let (push, pushes) = mpsc::unbounded_channel();
         let world = Arc::new(Mutex::new(World {
             pts: 1,
+            bot_pts: 1,
             last_id: 9000,
             pack_limit: 120,
             to_user: Some(push.clone()),

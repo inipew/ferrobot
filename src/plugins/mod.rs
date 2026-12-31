@@ -5,7 +5,8 @@ mod ai;
 mod afk;
 mod backup;
 mod clips;
-mod content;
+mod botpm;
+pub mod content;
 pub mod core;
 mod feeds;
 mod files;
@@ -58,6 +59,7 @@ pub fn all() -> Vec<Box<dyn Plugin>> {
         Box::new(files::Files),
         Box::new(clips::Clips),
         Box::new(pictures::Pictures),
+        Box::new(botpm::BotPm),
         Box::new(misc::Misc),
         Box::new(internet::Internet),
         Box::new(ytdlp::YtDlp),

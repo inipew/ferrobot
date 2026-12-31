@@ -108,6 +108,10 @@ impl Ctx {
 
     /// Where a new message should be attached: the replied message, else the current topic.
     pub fn anchor(&self) -> Option<i32> {
+        // The helper bot passes replies on to other people. Results of commands are not for them.
+        if self.app.assistant.get().is_some_and(|b| b.id == self.msg.peer_id()) {
+            return None;
+        }
         reply_id_of(&self.msg).or_else(|| topic_of(&self.msg))
     }
 

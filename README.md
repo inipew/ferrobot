@@ -30,6 +30,24 @@ Telegram tidak mengizinkan akun user mengirim tombol, hanya bot. Supaya menu dan
 
 Tanpa bot, semua tetap jalan sebagai teks. Tombol hanya bereaksi ke akunmu.
 
+### Bot asisten untuk orang lain
+
+Tekan Start di bot itu sekali dari akunmu. Selama tidak ada yang diaktifkan di bawah ini, bot diam
+saja ke orang lain.
+
+- `.botpm on`: pesan orang ke bot diteruskan ke chat-mu dengan bot. **Reply** di sana untuk menjawab,
+  teks maupun file; orangnya hanya melihat bot, bukan akunmu. Balas dengan `/ban`, `/unban`, atau
+  `/info`, atau pakai tombol Blokir.
+- `.botcmd harga Mulai 10rb, {name}`: orang yang mengirim `/harga` mendapat jawaban itu. Reply ke pesan
+  untuk memakai file. `.botcmd start ...` mengganti sapaan. Penanda, tombol `[[Teks | link]]`, dan
+  `%%%` sama seperti notes.
+- `.share` (reply ke file atau pesan): membuat link `t.me/bot?start=kode`. Ulangi dengan
+  `.share kode` untuk menambah isi, sampai 10. **Siapa pun yang punya linknya bisa mengambil**, dan
+  kode buatan sendiri lebih mudah ditebak. `.unshare kode` mematikannya.
+
+Salinan file disimpan di chat-mu dengan bot; menghapus chat itu mematikan file di command dan link.
+Setiap orang dibatasi 20 pesan per menit. Mengganti `bot_token` ke bot lain berarti mulai dari kosong.
+
 ## Command
 
 | Plugin | Command |
@@ -59,6 +77,7 @@ Tanpa bot, semua tetap jalan sebagai teks. Tombol hanya bereaksi ke akunmu.
 | ytdlp | `yt` `song` `yts` `ytcookies` |
 | feeds | `rss` `feeds` `unrss` |
 | ai | `ai` |
+| botpm | `botpm` `botcmd` `botcmds` `delbotcmd` `share` `shares` `unshare` |
 | misc | `id` `whois` `chatinfo` `tr` `react` `fsave` |
 | scripts | `eval` `install` `uninstall` `reload` |
 | shell | `sh` (mati secara default) |

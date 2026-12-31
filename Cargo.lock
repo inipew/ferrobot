@@ -694,7 +694,7 @@ dependencies = [
 
 [[package]]
 name = "ferrobot"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -703,6 +703,7 @@ dependencies = [
  "fastrand",
  "feed-rs",
  "flate2",
+ "getrandom 0.4.4",
  "grammers-client",
  "grammers-crypto",
  "grammers-mtsender",

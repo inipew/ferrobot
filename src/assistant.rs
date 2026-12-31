@@ -28,7 +28,10 @@ use crate::session::FileSession;
 use crate::ui::{CLOSE, View, plain, truncate};
 
 pub struct Assistant {
-    client: Client,
+    pub client: Client,
+    pub id: PeerId,
+    /// For its private chats, see `botchat`.
+    pub state: crate::botchat::State,
     session: Arc<FileSession>,
     pub username: String,
     /// Views on their way: query text -> view.
@@ -84,6 +87,8 @@ pub async fn connect(
         .map_err(|e| anyhow!("{e}"))?;
     let bot = Arc::new(Assistant {
         client,
+        id: me.id(),
+        state: Default::default(),
         session,
         username,
         pending: Mutex::default(),
@@ -133,9 +138,7 @@ async fn on_update(app: Arc<App>, bot: Arc<Assistant>, u: Update, turn: u64) {
     let done = match u {
         Update::InlineQuery(q) => bot.on_query(&app, q, turn).await,
         Update::CallbackQuery(q) => bot.on_press(app, q).await,
-        Update::NewMessage(m) if m.sender_id() == Some(app.me.id) && m.text() == "/start" => {
-            bot.tell_owner(&app, &crate::plugins::core::menu(&app)).await
-        }
+        Update::NewMessage(m) => bot.on_message(&app, &m).await,
         _ => Ok(()),
     };
     if let Err(e) = done {
@@ -154,10 +157,26 @@ impl Assistant {
     /// Writes to the owner in the private chat with the bot, which makes the phone ring. Works
     /// once the owner has pressed Start there.
     pub async fn tell_owner(&self, app: &App, view: &View) -> Result<()> {
+        self.tell(app, view).await.map(drop)
+    }
+
+    /// Like `tell_owner`, returning the ID of the message.
+    pub async fn tell(&self, app: &App, view: &View) -> Result<i32> {
         // Bots do not need an access hash.
         let to = app.me.id.to_ambient_ref();
-        self.client.send_message(to, message(app, view)?).await?;
-        Ok(())
+        Ok(self.client.send_message(to, message(app, view)?).await?.id())
+    }
+
+    /// The bot's chat as the account sees it.
+    pub async fn peer(&self, app: &App) -> Result<PeerRef> {
+        self.peer
+            .get_or_try_init(|| async {
+                let p = app.client.resolve_username(&self.username).await?;
+                let p = p.context("bot asisten tidak ditemukan")?;
+                p.to_ref().await.map_err(|e| anyhow!("{e}"))?.context("bot tidak bisa diakses")
+            })
+            .await
+            .copied()
     }
 
     /// Posts a view with buttons as the user.
@@ -169,14 +188,7 @@ impl Assistant {
         view: &View,
     ) -> Result<()> {
         view.keys.markup()?;
-        let bot = *self
-            .peer
-            .get_or_try_init(|| async {
-                let p = app.client.resolve_username(&self.username).await?;
-                let p = p.context("bot asisten tidak ditemukan")?;
-                p.to_ref().await.map_err(|e| anyhow!("{e}"))?.context("bot tidak bisa diakses")
-            })
-            .await?;
+        let bot = self.peer(app).await?;
         let query = format!("{:016x}", fastrand::u64(..));
         let lock = || self.pending.lock().unwrap_or_else(|e| e.into_inner());
         lock().insert(query.clone(), view.clone());
