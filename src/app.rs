@@ -1,4 +1,5 @@
 use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -58,6 +59,8 @@ pub struct App {
     pub registry: Registry,
     pub scripts: Scripts,
     pub control: mpsc::Sender<Control>,
+    /// This program, which `.update` replaces.
+    pub exe: PathBuf,
     users: Mutex<HashMap<PeerId, (User, Instant)>>,
     pub tasks: Tasks,
     pub web: Web,
@@ -93,6 +96,7 @@ impl App {
             started: Instant::now(),
             registry: Registry::new(crate::plugins::all()),
             control,
+            exe: crate::update::exe()?.into(),
             users: Mutex::default(),
             tasks: Tasks::default(),
             web,

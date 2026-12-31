@@ -22,6 +22,7 @@ mod tasks;
 #[cfg(test)]
 mod testserver;
 mod ui;
+mod update;
 mod util;
 mod web;
 mod when;
@@ -51,6 +52,7 @@ ferrobot: userbot Telegram, Rust murni di atas MTProto
   ferrobot logout   akhiri sesi di server Telegram dan hapus file session
 
   --config <file>   default: config.toml
+  --version         versi program
 ";
 
 #[derive(PartialEq, Clone, Copy)]
@@ -77,12 +79,35 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Option<(Mode, PathBu
 }
 
 fn main() -> Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("ferrobot {}", update::VERSION);
+        return Ok(());
+    }
     let Some((mode, path)) = parse_args(std::env::args().skip(1))? else {
         print!("{USAGE}");
         return Ok(());
     };
     logs::init();
-    let config = Config::load(&path)?;
+    // Remembers where the program is before anything can move it.
+    let _ = update::exe();
+    if mode == Mode::Run {
+        update::begin();
+    }
+    let outcome = std::panic::catch_unwind(|| start(mode, &path))
+        .unwrap_or_else(|_| Err(anyhow!("program berhenti karena kesalahan internal")));
+    match outcome {
+        Ok(Control::Restart) => update::restart(),
+        Ok(Control::Shutdown) => Ok(()),
+        Err(e) => {
+            // Does not return if this is a new version and the old one takes over.
+            update::go_back(&e);
+            Err(e)
+        }
+    }
+}
+
+fn start(mode: Mode, path: &std::path::Path) -> Result<Control> {
+    let config = Config::load(path)?;
     std::fs::create_dir_all(&config.data_dir)
         .with_context(|| format!("cannot create {}", config.data_dir.display()))?;
 
@@ -94,24 +119,7 @@ fn main() -> Result<()> {
         .build()?;
     let outcome = runtime.block_on(run(mode, config));
     runtime.shutdown_timeout(Duration::from_secs(2));
-    if let Control::Restart = outcome? {
-        return restart();
-    }
-    Ok(())
-}
-
-/// Replaces this process with a fresh copy of the program: same PID, so systemd does not notice.
-#[cfg(unix)]
-fn restart() -> Result<()> {
-    use std::os::unix::process::CommandExt;
-    let exe = std::env::current_exe()?;
-    let err = std::process::Command::new(exe).args(std::env::args_os().skip(1)).exec();
-    Err(err).context("restart failed")
-}
-
-#[cfg(not(unix))]
-fn restart() -> Result<()> {
-    bail!("restart is not supported on this system")
+    outcome
 }
 
 fn connection(config: &Config) -> ConnectionParams {
@@ -189,7 +197,10 @@ async fn connected(
         warn!("script {e}");
     }
     info!("Masuk sebagai {}, {n} script dimuat. Coba kirim {}ping", app.me.name, app.config.prefix);
-    announce_restart(&app).await;
+    // A new version has to run for a while first.
+    let prove = tokio::time::sleep(if update::on_trial() { update::PROVE } else { Duration::ZERO });
+    let mut prove = std::pin::pin!(prove);
+    let mut proven = false;
     if let Some(token) = app.config.bot_token.clone() {
         // In the background: the userbot works without it.
         let app = app.clone();
@@ -225,6 +236,11 @@ async fn connected(
     let outcome = loop {
         tokio::select! {
             _ = &mut terminate => break Control::Shutdown,
+            _ = &mut prove, if !proven => {
+                proven = true;
+                let app = app.clone();
+                tasks.spawn(async move { announce_restart(&app).await });
+            }
             Some(c) = commands.recv() => break c,
             _ = flush.tick() => {
                 if let Err(e) = session.flush() {
@@ -263,13 +279,25 @@ async fn connected(
     Ok(outcome)
 }
 
+/// Says that the bot is back, where it was told to restart.
 async fn announce_restart(app: &App) {
-    let Some((chat, id)) = app.store.get::<(PeerRef, i32)>("core", "restarted_from") else {
-        return;
+    let update = plugins::update::outcome(app).unwrap_or_else(|e| {
+        warn!("{e:#}");
+        None
+    });
+    let from = app.store.get::<(PeerRef, i32)>("core", "restarted_from");
+    let text = update.clone().unwrap_or("✅ Userbot aktif lagi".into());
+    let told = match from {
+        Some((chat, id)) => {
+            let done = InputMessage::new().html(&text);
+            app.client.edit_message(chat, id, done).await.map_err(Into::into)
+        }
+        // An update started with a button has no message to edit.
+        None if update.is_some() => app.notify(&ui::View::html(&text)).await,
+        None => return,
     };
-    let done = InputMessage::new().text("✅ Userbot aktif lagi");
-    if let Err(e) = app.client.edit_message(chat, id, done).await {
-        warn!("cannot edit the restart message: {e}");
+    if let Err(e) = told {
+        warn!("cannot announce the restart: {e:#}");
     }
     if let Err(e) = app.store.remove("core", "restarted_from") {
         warn!("{e:#}");

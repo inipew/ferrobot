@@ -37,6 +37,7 @@ mod status;
 mod stickers;
 mod taglog;
 mod tts;
+pub mod update;
 
 /// Order matters for `on_message`: pmpermit comes first so that it can stop strangers' messages
 /// from triggering anything else.
@@ -80,6 +81,7 @@ pub fn all() -> Vec<Box<dyn Plugin>> {
         Box::new(scripts::ScriptPlugin),
         Box::new(shell::Shell),
         Box::new(status::Status),
+        Box::new(update::Updates::default()),
         Box::new(backup::Backup::default()),
     ]
 }

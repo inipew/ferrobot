@@ -26,6 +26,9 @@ shell_timeout_secs = 60
 # Kalau kosong: edge-tts kalau terpasang, selain itu espeak-ng.
 # tts = "espeak-ng"
 
+# Dari mana .update mengambil versi baru: pemilik/nama di GitHub.
+# update_repo = "inipew/ferrobot"
+
 # Untuk .ai: layanan apa pun dengan API yang kompatibel dengan OpenAI, atau model lokal seperti Ollama.
 # Bagian ini harus paling bawah.
 # [ai]

@@ -31,6 +31,9 @@ pub struct Config {
     /// The program for `.tts`: a path to edge-tts or espeak-ng. Default: whichever is installed.
     #[serde(default)]
     pub tts: Option<PathBuf>,
+    /// Where `.update` looks for releases, as owner/name on GitHub.
+    #[serde(default = "default_update_repo")]
+    pub update_repo: String,
     #[serde(default)]
     pub ai: Option<Ai>,
     /// Such as "Asia/Jakarta", for night mode and `{jam}`. Default: that of the system.
@@ -56,6 +59,10 @@ pub struct Ai {
     /// Instructions for the model.
     #[serde(default)]
     pub prompt: Option<String>,
+}
+
+fn default_update_repo() -> String {
+    "inipew/ferrobot".into()
 }
 
 fn default_ytdlp() -> PathBuf {

@@ -1,6 +1,7 @@
 name: build
 on:
   push:
+    branches: ["**"]
   pull_request:
 
 permissions:
@@ -17,15 +18,18 @@ jobs:
 
   release:
     needs: test
-    runs-on: ubuntu-latest
     strategy:
       matrix:
-        target: [x86_64-unknown-linux-musl, aarch64-linux-android]
+        include:
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
+          - { target: aarch64-linux-android, os: ubuntu-latest }
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }} && rustup default stable
       # `ring`, used for HTTPS, is the only crate with C and assembly.
-      - if: matrix.target == 'x86_64-unknown-linux-musl'
+      - if: contains(matrix.target, 'musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - if: matrix.target == 'aarch64-linux-android'
         run: |
@@ -36,7 +40,38 @@ jobs:
             echo "AR_aarch64_linux_android=$bin/llvm-ar"
           } >> "$GITHUB_ENV"
       - run: cargo build --locked --release --target ${{ matrix.target }}
+      - run: cp target/${{ matrix.target }}/release/ferrobot ferrobot-${{ matrix.target }}
+      # `.update` relies on this answer.
+      - if: contains(matrix.target, 'musl')
+        run: ./ferrobot-${{ matrix.target }} --version
       - uses: actions/upload-artifact@v4
         with:
           name: ferrobot-${{ matrix.target }}
-          path: target/${{ matrix.target }}/release/ferrobot
+          path: ferrobot-${{ matrix.target }}
+
+  # A new version in Cargo.toml on the default branch becomes a release, which `.update` installs.
+  publish:
+    needs: release
+    if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: publish
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+      - run: |
+          version="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          if gh release view "$version" > /dev/null 2>&1; then
+            echo "$version is already released"
+            exit 0
+          fi
+          cd files
+          sha256sum ferrobot-* > SHA256SUMS
+          gh release create "$version" ferrobot-* SHA256SUMS --target "$GITHUB_SHA" --title "$version" --generate-notes

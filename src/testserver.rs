@@ -152,6 +152,7 @@ pub struct Server {
     pub world: Arc<Mutex<World>>,
     pub app: Arc<App>,
     push: mpsc::UnboundedSender<Vec<u8>>,
+    pub control: Mutex<mpsc::Receiver<crate::app::Control>>,
     _dir: tempfile::TempDir,
 }
 
@@ -1246,8 +1247,11 @@ impl Server {
         let id = PeerId::user(ME).unwrap();
         let peer = session.peer_ref(id).await.unwrap().unwrap();
         let me = Me { id, name: "Pew".into(), peer };
-        let app =
-            Arc::new(App::new(client.clone(), session, config, me, mpsc::channel(1).0).unwrap());
+        let (control, commands) = mpsc::channel(1);
+        let mut app = App::new(client.clone(), session, config, me, control).unwrap();
+        // Never the test program itself.
+        app.exe = dir.path().join("ferrobot");
+        let app = Arc::new(app);
         let mut stream = client
             .stream_updates(updates, UpdatesConfiguration { catch_up: false })
             .await
@@ -1260,7 +1264,7 @@ impl Server {
         });
         // Lets the stream ask for its starting point before the first message arrives.
         tokio::time::sleep(Duration::from_millis(100)).await;
-        Self { world, app, push, _dir: dir }
+        Self { world, app, push, control: Mutex::new(commands), _dir: dir }
     }
 
     pub fn add_user(&self, id: i64, name: &str, contact: bool, bot: bool) {

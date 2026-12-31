@@ -6,6 +6,9 @@ C/assembly ada di `ring`, untuk HTTPS.
 
 ## Mulai
 
+Program siap pakai ada di [Releases](https://github.com/inipew/ferrobot/releases): `x86_64` dan `aarch64`
+`linux-musl` untuk VPS, `aarch64-linux-android` untuk HP. Atau build sendiri seperti di bawah.
+
 1. Ambil `api_id` dan `api_hash` di <https://my.telegram.org/apps>.
 2. Siapkan config, lalu login:
 
@@ -87,6 +90,7 @@ Setiap orang dibatasi 20 pesan per menit. Mengganti `bot_token` ke bot lain bera
 | scripts | `eval` `paket` `install` `uninstall` `reload` |
 | shell | `sh` (mati secara default) |
 | status | `status` |
+| update | `update` |
 | backup | `backup` `restore` |
 
 Target bisa lewat reply, `@username`, atau ID. Durasi: `30m`, `2h`, `7d`.
@@ -149,6 +153,20 @@ Format waktu: `10m` `1h30m` `18:30` `besok 08:00` `lusa` `senin 9:00` `25-12 07:
 Ringkasan AFK, catatan blokir, backup, `.logs`, dan salinan media untuk notes disimpan di channel privat
 "Ferrobot Log", yang dibuat otomatis saat pertama dibutuhkan. Ganti dengan `.logchat sini`,
 `.logchat saved`, atau `.logchat baru`. Menghapus channel itu ikut menghapus media notes.
+
+### Update
+
+- `.update` mengecek rilis terbaru, `.update pasang` mengunduh, memasang dan memulai ulang.
+  `.update kabari on` memberi tahu kalau ada versi baru, dicek sekali sehari.
+- File yang diunduh dicocokkan dengan checksum dari GitHub dan dicoba dulu sebelum dipasang.
+- Versi baru harus tersambung dan berjalan 20 detik. Kalau gagal, versi lama dipasang dan dijalankan
+  lagi, dan sebabnya dikabarkan. `.update balik` kembali ke versi sebelumnya kapan saja.
+- Akun yang menjalankan bot harus boleh menulis di folder programnya. Untuk service systemd di
+  `deploy/`: `chown -R ferrobot: /opt/ferrobot`.
+- Rilis dibuat sendiri oleh GitHub Actions kalau `version` di `Cargo.toml` naik dan masuk ke branch
+  utama. Untuk fork, isi `update_repo` di config.
+- Siapa pun yang bisa push ke repo itu bisa menjalankan program di mesin bot. Jaga akun GitHub-nya
+  dengan 2FA.
 
 ### Status dan backup otomatis
 

@@ -1841,3 +1841,74 @@ async fn text_becomes_a_voice_message() {
     last_edit(&s, 4, ".tts -su wilujeng", "tidak punya bahasa su").await;
     last_edit(&s, 5, ".tts", "tulis teksnya").await;
 }
+
+fn release(version: &str, file: &[u8], sha256: Option<String>) -> Vec<(&'static str, u16, Vec<u8>)> {
+    use sha2::Digest;
+    let hash = || sha2::Sha256::digest(file).iter().map(|b| format!("{b:02x}")).collect();
+    let name = crate::update::asset().unwrap();
+    let v = serde_json::json!({"tag_name": format!("v{version}"), "html_url": "https://github.com/inipew/ferrobot/releases/x",
+        "body": "* **baru**\n* 1 < 2", "assets": [{"name": name, "size": file.len(),
+        "digest": format!("sha256:{}", sha256.unwrap_or_else(hash)),
+        "browser_download_url": format!("https://github.com/inipew/ferrobot/releases/download/v{version}/{name}")}]});
+    vec![
+        ("api.github.com/repos/inipew/ferrobot/releases/latest", 200, serde_json::to_vec(&v).unwrap()),
+        ("github.com/inipew/ferrobot/releases/download/", 200, file.to_vec()),
+    ]
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn updates_are_checked_and_installed() {
+    let s = start().await;
+    let exe = s.app.exe.clone();
+    std::fs::write(&exe, "lama").unwrap();
+    let serve = async |answers| *s.app.web.reroute.lock().unwrap() = Some(http(answers).await.0);
+    let restarts = || s.control.lock().unwrap().try_recv().is_ok();
+    let program = |v: &str| format!("#!/bin/sh\necho ferrobot {v}\n").into_bytes();
+
+    serve(vec![]).await;
+    last_edit(&s, 1, ".update", "belum ada rilis di github.com/inipew/ferrobot").await;
+    serve(release(crate::update::VERSION, b"x", None)).await;
+    last_edit(&s, 2, ".update", "Sudah versi terbaru").await;
+    last_edit(&s, 3, ".update pasang", "Sudah versi terbaru: ").await;
+    serve(release("99.0.0", &program("99.0.0"), None)).await;
+    let t = last_edit(&s, 4, ".update", "Ada versi baru").await;
+    assert!(t.contains("• baru\n• 1 < 2"), "{t}");
+
+    // Damaged, not what it claims to be, or not made for this machine: nothing changes.
+    serve(release("99.0.0", &program("99.0.0"), Some("00".into()))).await;
+    last_edit(&s, 5, ".update pasang", "checksum").await;
+    serve(release("99.0.0", &program("98.0.0"), None)).await;
+    last_edit(&s, 6, ".update pasang", "ternyata versi 98.0.0").await;
+    serve(release("99.0.0", b"\x7fELFrusak", None)).await;
+    last_edit(&s, 7, ".update pasang", "tidak bisa dijalankan").await;
+    assert_eq!(std::fs::read(&exe).unwrap(), b"lama");
+    assert!(!crate::update::new(&exe).exists() && !restarts());
+    last_edit(&s, 8, ".update balik", "tidak ada versi sebelumnya").await;
+
+    serve(release("99.0.0", &program("99.0.0"), None)).await;
+    last_edit(&s, 9, ".update pasang", "→ 99.0.0, memulai ulang").await;
+    s.until("restart", |_| restarts()).await;
+    assert_eq!(std::fs::read(&exe).unwrap(), program("99.0.0"));
+    assert_eq!(std::fs::read(crate::update::old(&exe)).unwrap(), b"lama");
+    assert!(s.app.store.has("core", "restarted_from"));
+    let t = crate::plugins::update::outcome(&s.app).unwrap().unwrap();
+    assert!(t.contains("Ferrobot 99.0.0 aktif"), "{t}");
+    assert_eq!(crate::plugins::update::outcome(&s.app).unwrap(), None);
+}
+
+#[tokio::test]
+async fn new_versions_are_announced_once() {
+    let s = start().await.with_helper().await;
+    s.world.lock().unwrap().started = true;
+    *s.app.web.reroute.lock().unwrap() = Some(http(release("99.0.0", b"x", None)).await.0);
+    command(&s, 1, ".update kabari on").await;
+    crate::dispatch::tick(&s.app).await;
+    s.until("told", |w| w.told.iter().any(|t| t.0.contains("Ada versi baru"))).await;
+    assert_eq!(s.world.lock().unwrap().told.last().unwrap().1[0][0].1, "update:99.0.0");
+    s.settle().await;
+    s.app.store.set("update", "next", &0).unwrap();
+    crate::dispatch::tick(&s.app).await;
+    s.settle().await;
+    assert_eq!(s.world.lock().unwrap().told.len(), 1);
+}

@@ -1,6 +1,6 @@
 [package]
 name = "ferrobot"
-version = "0.13.0"
+version = "0.14.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Telegram userbot in native Rust over MTProto"
@@ -26,6 +26,7 @@ rhai = { version = "1", features = ["sync", "serde"] }
 rpassword = "7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "process", "fs", "io-util", "time", "sync"] }
 toml = "1"
 tracing = "0.1"
@@ -42,7 +43,6 @@ libc = "0.2"
 flate2 = "1"
 grammers-crypto = "0.12"
 crc32fast = "1"
-sha2 = "0.10"
 tempfile = "3"
 
 [profile.release]
