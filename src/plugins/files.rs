@@ -13,6 +13,7 @@ use grammers_client::tl;
 use grammers_session::types::PeerId;
 use tokio::io::{AsyncRead, AsyncWriteExt, ReadBuf};
 
+use crate::app::App;
 use crate::cmd;
 use crate::ctx::{Ctx, split_first};
 use crate::plugin::{Command, Plugin};
@@ -215,6 +216,18 @@ impl<R: AsyncRead + Unpin> AsyncRead for Counted<R> {
     }
 }
 
+/// Whether a file (its canonical path) is a login: to this account, the helper bot, or websites.
+pub fn is_secret(app: &App, real: &Path) -> bool {
+    let known = [app.config.session_file(), app.config.cookies_file()];
+    if known.iter().any(|s| s.canonicalize().is_ok_and(|s| s == real)) {
+        return true;
+    }
+    // Also their temporary files, and one session for each helper bot.
+    let name = real.file_name().unwrap_or_default().to_string_lossy();
+    let login = ["session.", "ytdlp-cookies.", "assistant-"].iter().any(|p| name.starts_with(p));
+    login && app.config.data_dir.canonicalize().is_ok_and(|d| real.parent() == Some(&d))
+}
+
 async fn ul(c: &Ctx) -> Result<()> {
     let (photo, arg) = match split_first(&c.args) {
         ("foto", rest) if !rest.is_empty() => (true, rest),
@@ -228,12 +241,8 @@ async fn ul(c: &Ctx) -> Result<()> {
     if !meta.is_file() {
         bail!("itu bukan file");
     }
-    // These are full logins, to this account and to others.
-    let real = tokio::fs::canonicalize(path).await?;
-    for secret in [c.app.config.session_file(), c.app.config.cookies_file()] {
-        if tokio::fs::canonicalize(secret).await.is_ok_and(|s| s == real) {
-            bail!("file itu tidak boleh dikirim: isinya akses penuh ke akunmu");
-        }
+    if is_secret(&c.app, &tokio::fs::canonicalize(path).await?) {
+        bail!("file itu tidak boleh dikirim: isinya akses penuh ke akunmu");
     }
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let up = upload(c, path, &name).await?;

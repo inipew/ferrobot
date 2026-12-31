@@ -73,6 +73,8 @@ Setiap orang dibatasi 20 pesan per menit. Mengganti `bot_token` ke bot lain bera
 | clips | `trim` `compress` `audio` `voice` `gif` `bulat` `frame` `mediainfo` |
 | stickers | `kang` `kangpack` `unkang` `setemoji` `pack` `getsticker` |
 | files | `dl` `ul` `ls` |
+| archive | `zip` `unzip` |
+| ocr | `ocr` |
 | internet | `cuaca` `wiki` `kurs` `paste` `web` |
 | ytdlp | `yt` `song` `yts` `ytcookies` |
 | feeds | `rss` `feeds` `unrss` |
@@ -181,6 +183,15 @@ Ringkasan AFK, catatan blokir, backup, `.logs`, dan salinan media untuk notes di
 Emoji berwarna dan huruf seperti Arab atau Mandarin di `.q` memakai font mesin. Di Ubuntu:
 `apt install fonts-noto-color-emoji fonts-noto-core fonts-noto-cjk`. Tanpa itu emoji tampil hitam-putih dan huruf-huruf tersebut kosong.
 Font bawaan di `assets/` (Open Sans, Noto Emoji) berlisensi OFL.
+
+### Teks dari gambar, dan ZIP
+
+- `.ocr`: ambil teks dari gambar yang di-reply. Memakai tesseract di mesin bot
+  (`apt install tesseract-ocr tesseract-ocr-ind`, di Termux `pkg install tesseract`), jadi gambarnya
+  tidak dikirim ke layanan lain. Bahasa lain: `.ocr jpn`, `.ocr ara+eng`, sesuai data yang terpasang.
+- `.zip [nama]` (reply ke file atau album), `.zip <path>` untuk folder di mesin bot
+- `.unzip` mengekstrak ke folder downloads, `.unzip kirim` mengirim isinya ke chat. ZIP bersandi:
+  `.unzip <sandi>`
 
 ## Internet
 

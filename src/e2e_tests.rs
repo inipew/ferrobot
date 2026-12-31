@@ -1378,3 +1378,85 @@ async fn files_are_shared_by_link() {
     s.until("gone", |w| w.bot_sent.len() == 3).await;
     assert!(s.world.lock().unwrap().bot_sent[2].text.contains("tidak berlaku"));
 }
+
+#[tokio::test]
+async fn archives_are_made_and_unpacked() {
+    use std::io::{Read, Write};
+    let s = start().await;
+    let name = |n: &str| {
+        grammers_client::tl::types::DocumentAttributeFilename { file_name: n.into() }.into()
+    };
+    // An album of two files with the same name.
+    s.world.lock().unwrap().file = b"isi file".to_vec();
+    for id in [20, 21] {
+        let mut m = message(id, ME, false, "");
+        m.media = Some(document(id as i64, "text/plain", 8, vec![name("a.txt")]));
+        m.grouped_id = Some(9);
+        s.full(m);
+    }
+    s.full(replying(message(22, ME, false, ".zip arsip.v1"), 21));
+    s.until("zip", |w| w.media.len() == 1).await;
+    let made = {
+        let w = s.world.lock().unwrap();
+        let n = format!("{:?}", w.media[0].attributes);
+        assert!(n.contains("arsip.v1.zip"), "{n}");
+        w.media[0].bytes.clone()
+    };
+    let mut z = zip::ZipArchive::new(Cursor::new(made)).unwrap();
+    let mut names: Vec<_> = z.file_names().map(|n| n.unwrap().into_owned()).collect();
+    names.sort();
+    assert_eq!(names, ["a (1).txt", "a.txt"]);
+    let mut text = String::new();
+    z.by_name("a.txt").unwrap().read_to_string(&mut text).unwrap();
+    assert_eq!(text, "isi file");
+
+    let mut z = zip::ZipWriter::new(Cursor::new(vec![]));
+    for n in ["folder/x.txt", "../y.txt"] {
+        z.start_file(n, zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(n.as_bytes()).unwrap();
+    }
+    let bytes = z.finish().unwrap().into_inner();
+    let mut m = message(30, ME, false, "");
+    m.media = Some(document(30, "application/zip", bytes.len(), vec![name("paket.zip")]));
+    s.world.lock().unwrap().file = bytes;
+    s.full(m);
+    s.full(replying(message(31, ME, false, ".unzip"), 30));
+    s.until("list", |w| w.edits.last().is_some_and(|e| e.contains("folder/x.txt"))).await;
+    let downloads = s.app.config.downloads_dir();
+    assert_eq!(std::fs::read(downloads.join("paket/folder/x.txt")).unwrap(), b"folder/x.txt");
+    s.full(replying(message(32, ME, false, ".unzip kirim"), 30));
+    s.until("contents", |w| w.media.len() >= 2 && w.deleted.contains(&32)).await;
+    assert_eq!(s.world.lock().unwrap().media[1].bytes, b"folder/x.txt");
+
+    // Folders of the machine, but never the one with the logins.
+    last_edit(&s, 40, &format!(".zip {}", s.app.config.data_dir.display()), "login bot").await;
+    let before = s.world.lock().unwrap().media.len();
+    s.full(message(41, ME, false, &format!(".zip {}", downloads.display())));
+    s.until("folder", |w| w.media.len() == before + 1).await;
+    s.settle().await;
+    let left: Vec<_> = std::fs::read_dir(&s.app.config.data_dir)
+        .unwrap()
+        .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("tmp-"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// With the real tesseract.
+#[tokio::test]
+async fn text_is_read_from_pictures() {
+    if std::process::Command::new("tesseract").arg("--version").output().is_err() {
+        eprintln!("tesseract missing, skipped");
+        return;
+    }
+    let s = start().await;
+    let file = include_bytes!("../assets/test-ocr.png").to_vec();
+    let mut m = message(1, ME, false, "");
+    m.media = Some(document(1, "image/png", file.len(), vec![]));
+    s.world.lock().unwrap().file = file;
+    s.full(m);
+    s.full(replying(message(2, ME, false, ".ocr eng"), 1));
+    s.until_slow("text", |w| w.edits.last().is_some_and(|e| e.contains("Total 125.000"))).await;
+    assert!(s.world.lock().unwrap().edits.last().unwrap().contains("Terima kasih"));
+    s.full(replying(message(3, ME, false, ".ocr xyz"), 1));
+    s.until("unknown language", |w| w.edits.last().is_some_and(|e| e.contains("xyz belum terpasang"))).await;
+}

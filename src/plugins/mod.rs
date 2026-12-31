@@ -2,6 +2,7 @@ use crate::plugin::Plugin;
 
 mod admin;
 mod ai;
+mod archive;
 mod afk;
 mod backup;
 mod clips;
@@ -24,6 +25,7 @@ mod profile;
 mod reminders;
 mod schedule;
 mod notes;
+mod ocr;
 mod pictures;
 mod pmpermit;
 pub mod scripts;
@@ -59,6 +61,8 @@ pub fn all() -> Vec<Box<dyn Plugin>> {
         Box::new(files::Files),
         Box::new(clips::Clips),
         Box::new(pictures::Pictures),
+        Box::new(ocr::Ocr),
+        Box::new(archive::Archives),
         Box::new(botpm::BotPm),
         Box::new(misc::Misc),
         Box::new(internet::Internet),

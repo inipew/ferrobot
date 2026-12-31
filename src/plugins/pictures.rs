@@ -220,7 +220,7 @@ async fn finish(c: &Ctx, msg: InputMessage) -> Result<()> {
 }
 
 /// The picture in a message, for tools that work on one.
-async fn picture(c: &Ctx, m: &Message) -> Result<(Vec<u8>, bool)> {
+pub async fn picture(c: &Ctx, m: &Message) -> Result<(Vec<u8>, bool)> {
     if protected(m) && !c.app.is_mine(m) {
         bail!("pemilik chat itu melarang menyimpan konten");
     }
