@@ -5,6 +5,7 @@ use anyhow::{Context, Result, bail};
 use grammers_client::tl;
 use grammers_session::types::{PeerKind, PeerRef};
 
+use super::status::{load, proc_bytes};
 use crate::app::{App, Control, LOG};
 use crate::ctx::{Ctx, peer_name, reply_id_of, split_first};
 use crate::dispatch::{ALIAS, SUDO};
@@ -154,18 +155,10 @@ async fn ping(c: &Ctx) -> Result<()> {
     .await
 }
 
-fn proc_kib(file: &str, key: &str) -> Option<u64> {
-    let text = std::fs::read_to_string(file).ok()?;
-    let line = text.lines().find(|l| l.starts_with(key))?;
-    line.split_whitespace().nth(1)?.parse().ok()
-}
-
 fn status(app: &App) -> View {
     // Linux and Android only; other systems just leave these fields out.
-    let kib = |file, key| proc_kib(file, key).map(|n| n * 1024);
-    let memory = kib("/proc/meminfo", "MemTotal:").zip(kib("/proc/meminfo", "MemAvailable:"));
-    let load = std::fs::read_to_string("/proc/loadavg").ok();
-    let load = load.map(|l| l.split_whitespace().take(3).collect::<Vec<_>>().join(" "));
+    let mem = |key| proc_bytes("/proc/meminfo", key);
+    let memory = mem("MemTotal:").zip(mem("MemAvailable:"));
     let mut text = Text::new()
         .title(concat!("🦀 Ferrobot ", env!("CARGO_PKG_VERSION")))
         .field("Akun", app.me.name.as_str())
@@ -176,8 +169,8 @@ fn status(app: &App) -> View {
         })
         .section("Mesin")
         .field("Platform", format!("{} {}", std::env::consts::OS, std::env::consts::ARCH))
-        .field_opt("Load", load)
-        .field_opt("RAM bot", kib("/proc/self/status", "VmRSS:").map(fmt_bytes));
+        .field_opt("Load", load())
+        .field_opt("RAM bot", proc_bytes("/proc/self/status", "VmRSS:").map(fmt_bytes));
     if let Some((total, free)) = memory {
         let used = total.saturating_sub(free);
         text = text
@@ -186,6 +179,7 @@ fn status(app: &App) -> View {
     }
     let keys = Keyboard::new().row([
         Button::call("🔄 Segarkan", "alive", ""),
+        Button::call("🩺 Periksa", "status", ""),
         Button::call("📖 Command", "help", ""),
     ]);
     View::new(text).keys(keys.close())

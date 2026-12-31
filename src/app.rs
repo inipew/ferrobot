@@ -245,14 +245,15 @@ impl App {
         self.with_log_chat(|to| self.present(to, None, view)).await
     }
 
-    pub async fn log_file(&self, name: &str, bytes: &[u8]) -> Result<()> {
+    /// Returns where the file is.
+    pub async fn log_file(&self, name: &str, bytes: &[u8]) -> Result<(PeerRef, i32)> {
         self.with_log_chat(|to| async move {
             let up = self
                 .client
                 .upload_stream(&mut std::io::Cursor::new(bytes), bytes.len(), name.into())
                 .await?;
-            self.client.send_message(to, InputMessage::new().text("").file(up)).await?;
-            Ok(())
+            let sent = self.client.send_message(to, InputMessage::new().text("").file(up)).await?;
+            Ok((to, sent.id()))
         })
         .await
     }

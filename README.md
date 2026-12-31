@@ -83,6 +83,7 @@ Setiap orang dibatasi 20 pesan per menit. Mengganti `bot_token` ke bot lain bera
 | misc | `id` `whois` `chatinfo` `tr` `react` `fsave` |
 | scripts | `eval` `install` `uninstall` `reload` |
 | shell | `sh` (mati secara default) |
+| status | `status` |
 | backup | `backup` `restore` |
 
 Target bisa lewat reply, `@username`, atau ID. Durasi: `30m`, `2h`, `7d`.
@@ -141,6 +142,16 @@ Format waktu: `10m` `1h30m` `18:30` `besok 08:00` `lusa` `senin 9:00` `25-12 07:
 Ringkasan AFK, catatan blokir, backup, `.logs`, dan salinan media untuk notes disimpan di channel privat
 "Ferrobot Log", yang dibuat otomatis saat pertama dibutuhkan. Ganti dengan `.logchat sini`,
 `.logchat saved`, atau `.logchat baru`. Menghapus channel itu ikut menghapus media notes.
+
+### Status dan backup otomatis
+
+- `.status` memeriksa koneksi, bot asisten, RAM, disk, ffmpeg, yt-dlp, cookies, tesseract dan backup,
+  lalu menyebutkan apa yang perlu dibenahi.
+- `.backup auto tiap hari 03:00` (atau `on`, `tiap 12h`, `tiap senin 04:00`, `off`) mengirim backup ke
+  chat log. 7 yang terakhir disimpan, dan dilewati kalau tidak ada perubahan. Backup manual dengan
+  `.backup` tidak pernah dihapus.
+- Backup berisi notes, filter, pengaturan dan script. **Tidak** berisi login Telegram, cookies,
+  `config.toml`, atau isi file: media notes tetap ada di chat log.
 
 ## AFK
 

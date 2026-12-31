@@ -31,6 +31,7 @@ mod pmpermit;
 pub mod scripts;
 mod shell;
 mod snips;
+mod status;
 mod stickers;
 mod taglog;
 
@@ -71,6 +72,7 @@ pub fn all() -> Vec<Box<dyn Plugin>> {
         Box::new(ai::Ai),
         Box::new(scripts::ScriptPlugin),
         Box::new(shell::Shell),
-        Box::new(backup::Backup),
+        Box::new(status::Status),
+        Box::new(backup::Backup::default()),
     ]
 }

@@ -226,7 +226,7 @@ mod tests {
     #[test]
     fn registry_has_no_duplicates_and_keeps_dangerous_commands_private() {
         let r = Registry::new(crate::plugins::all());
-        for n in ["sh", "eval", "sudo", "install", "dl", "ul", "restart", "shutdown", "approve", "block", "alias", "backup", "restore", "logs", "cancel", "ls", "zombies", "gban", "guard", "fsub", "paste", "web", "yt", "song", "ytcookies", "ai", "rss", "botpm", "botcmd", "share", "unshare", "zip", "unzip", "ocr"] {
+        for n in ["sh", "eval", "sudo", "install", "dl", "ul", "restart", "shutdown", "approve", "block", "alias", "backup", "restore", "logs", "cancel", "ls", "zombies", "gban", "guard", "fsub", "paste", "web", "yt", "song", "ytcookies", "ai", "rss", "botpm", "botcmd", "share", "unshare", "zip", "unzip", "ocr", "status"] {
             assert_eq!(r.find(n).expect(n).access, Access::Owner, "{n}");
         }
         assert_eq!(r.find("ping").unwrap().access, Access::Sudo);

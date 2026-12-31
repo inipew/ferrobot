@@ -1460,3 +1460,62 @@ async fn text_is_read_from_pictures() {
     s.full(replying(message(3, ME, false, ".ocr xyz"), 1));
     s.until("unknown language", |w| w.edits.last().is_some_and(|e| e.contains("xyz belum terpasang"))).await;
 }
+
+#[tokio::test]
+async fn backups_are_made_regularly() {
+    let s = start().await;
+    let t = command(&s, 1, ".backup auto tiap hari 03:00").await;
+    assert!(t.contains("tiap hari 03:00") && t.contains("belum pernah"), "{t}");
+    assert!(command(&s, 2, ".backup auto tiap 10m").await.contains("tiap 1h"));
+    let run = async |s: &Server| {
+        s.app.store.update("backup", "auto", |v: &mut serde_json::Value| v["at"] = 0.into()).unwrap();
+        crate::dispatch::tick(&s.app).await;
+        for _ in 0..100 {
+            let v: serde_json::Value = s.app.store.get("backup", "auto").unwrap();
+            if v["at"] != 0 {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("no backup");
+    };
+    run(&s).await;
+    assert_eq!(s.world.lock().unwrap().media.len(), 1);
+    assert!(!String::from_utf8_lossy(&s.world.lock().unwrap().uploaded).contains("kept"));
+    // Nothing changed, so nothing new.
+    run(&s).await;
+    assert_eq!(s.world.lock().unwrap().media.len(), 1);
+    for n in 0..8 {
+        s.app.store.set("notes", "n", &n).unwrap();
+        run(&s).await;
+    }
+    let deleted = {
+        let w = s.world.lock().unwrap();
+        assert_eq!(w.media.len(), 9);
+        w.deleted.len()
+    };
+    assert_eq!(deleted, 2, "seven stay");
+    // The last one was deleted by hand: made again although nothing changed.
+    let state: serde_json::Value = s.app.store.get("backup", "state").unwrap();
+    let last = state["kept"].as_array().unwrap().last().unwrap()[1].as_i64().unwrap() as i32;
+    s.world.lock().unwrap().messages.remove(&last);
+    run(&s).await;
+    assert_eq!(s.world.lock().unwrap().media.len(), 10);
+    assert!(command(&s, 3, ".backup auto off").await.contains("mati"));
+}
+
+#[tokio::test]
+async fn status_checks_everything() {
+    let s = start().await;
+    let old = "#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t1000\tLOGIN_INFO\tx\n";
+    std::fs::write(s.app.config.cookies_file(), old).unwrap();
+    s.full(message(1, ME, false, ".status"));
+    s.until_slow("report", |w| w.edits.last().is_some_and(|e| e.contains("Telegram:"))).await;
+    let t = s.world.lock().unwrap().edits.last().unwrap().clone();
+    println!("{t}");
+    assert!(t.contains("✅ Telegram") && t.contains("Disk:") && t.contains("▫️ Bot asisten"), "{t}");
+    assert!(t.contains("▫️ Backup otomatis: mati"));
+    if t.contains("✅ yt-dlp") {
+        assert!(t.contains("⚠️ Cookies") && t.contains("Ekspor cookies baru"), "{t}");
+    }
+}
