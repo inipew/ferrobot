@@ -333,11 +333,21 @@ async fn audio(c: &Ctx) -> Result<()> {
 async fn voice(c: &Ctx) -> Result<()> {
     let i = load(c).await?;
     i.need_audio()?;
-    let out = i.dir.0.join("out.ogg");
+    send_voice_of(c, &i.dir.0, &i.path, i.info.duration).await
+}
+
+/// Sends any audio file as a voice message. `dir` is for the result.
+pub async fn send_voice(c: &Ctx, dir: &Path, input: &Path) -> Result<()> {
+    let info = probe(input).await?;
+    send_voice_of(c, dir, input, info.duration).await
+}
+
+async fn send_voice_of(c: &Ctx, dir: &Path, input: &Path, length: f64) -> Result<()> {
+    let out = dir.join("out.ogg");
     let after = ["-vn", "-ac", "1", "-c:a", "libopus", "-b:a", "48k", "-f", "ogg"];
-    convert(c, &[], &i.path, &after, &out, i.info.duration).await?;
+    convert(c, &[], input, &after, &out, length).await?;
     let up = upload(c, &out, "voice.ogg").await?;
-    let duration = Duration::from_secs_f64(i.info.duration.max(0.0));
+    let duration = Duration::from_secs_f64(length.max(0.0));
     let msg = InputMessage::new()
         .text("")
         .document(up)

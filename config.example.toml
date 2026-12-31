@@ -22,6 +22,10 @@ shell_timeout_secs = 60
 
 # ytdlp = "/opt/yt-dlp/yt-dlp"
 
+# Untuk .tts. edge-tts terdengar alami, tapi teksnya dikirim ke Microsoft. espeak-ng bekerja offline.
+# Kalau kosong: edge-tts kalau terpasang, selain itu espeak-ng.
+# tts = "espeak-ng"
+
 # Untuk .ai: layanan apa pun dengan API yang kompatibel dengan OpenAI, atau model lokal seperti Ollama.
 # Bagian ini harus paling bawah.
 # [ai]

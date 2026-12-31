@@ -51,7 +51,7 @@ impl Plugin for Archives {
 }
 
 /// All messages of the album that `m` belongs to.
-async fn album(c: &Ctx, m: Message) -> Result<Vec<Message>> {
+pub async fn album(c: &Ctx, m: Message) -> Result<Vec<Message>> {
     let Some(group) = m.grouped_id() else { return Ok(vec![m]) };
     // An album has at most 10 parts with IDs in a row.
     let ids: Vec<i32> = (m.id() - 9..=m.id() + 9).filter(|id| *id > 0).collect();

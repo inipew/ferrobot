@@ -88,6 +88,8 @@ fn main() -> Result<()> {
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
+        // Debug builds of the larger commands come close to the default of 2 MiB.
+        .thread_stack_size(4 * 1024 * 1024)
         .enable_all()
         .build()?;
     let outcome = runtime.block_on(run(mode, config));

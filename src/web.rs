@@ -4,12 +4,15 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
+use reqwest::redirect::Policy;
 use reqwest::{Client, RequestBuilder, Response};
 use serde_json::Value;
 use tokio::io::AsyncWriteExt;
 
 pub struct Web {
     client: Client,
+    /// Does not follow redirects by itself.
+    strict: Client,
     /// Sends every request to a local server instead, as `http://<this>/<original host>/<path>`.
     #[cfg(test)]
     pub reroute: std::sync::Mutex<Option<String>>,
@@ -30,15 +33,19 @@ fn tidy(e: reqwest::Error) -> anyhow::Error {
 
 impl Web {
     pub fn new(proxy: Option<&str>) -> Result<Self> {
-        let mut b = Client::builder()
-            .user_agent(concat!("Ferrobot/", env!("CARGO_PKG_VERSION"), " (Telegram userbot)"))
-            .connect_timeout(Duration::from_secs(10))
-            .read_timeout(Duration::from_secs(30));
-        if let Some(p) = proxy {
-            b = b.proxy(reqwest::Proxy::all(p).context("web_proxy tidak valid")?);
-        }
+        let builder = || -> Result<_> {
+            let b = Client::builder()
+                .user_agent(concat!("Ferrobot/", env!("CARGO_PKG_VERSION"), " (Telegram userbot)"))
+                .connect_timeout(Duration::from_secs(10))
+                .read_timeout(Duration::from_secs(30));
+            Ok(match proxy {
+                Some(p) => b.proxy(reqwest::Proxy::all(p).context("web_proxy tidak valid")?),
+                None => b,
+            })
+        };
         Ok(Self {
-            client: b.build()?,
+            client: builder()?.build()?,
+            strict: builder()?.redirect(Policy::none()).timeout(Duration::from_secs(20)).build()?,
             #[cfg(test)]
             reroute: Default::default(),
         })
@@ -105,6 +112,38 @@ impl Web {
             Some(v) if status.is_success() => Ok(v),
             v => bail!("server menjawab {status}{}", reason(v.as_ref())),
         }
+    }
+
+    /// For scripts: HTTPS to these hosts only, also after a redirect.
+    pub async fn fetch(&self, url: &str, query: &[(String, String)], hosts: &[String]) -> Result<String> {
+        let mut next = reqwest::Url::parse(url).context("alamat web tidak valid")?;
+        if !query.is_empty() {
+            next.query_pairs_mut().extend_pairs(query);
+        }
+        for _ in 0..4 {
+            let host = next.host_str().unwrap_or_default();
+            if next.scheme() != "https" || next.port().is_some() || !hosts.iter().any(|h| h == host) {
+                bail!(
+                    "script ini tidak boleh membuka {}://{host}. Yang diizinkan: {}",
+                    next.scheme(),
+                    if hosts.is_empty() { "tidak ada".into() } else { hosts.join(", ") }
+                );
+            }
+            let r = self.send(self.strict.get(self.address(next.as_str())?)).await?;
+            let status = r.status();
+            if status.is_redirection()
+                && let Some(to) = r.headers().get("location").and_then(|l| l.to_str().ok())
+            {
+                next = next.join(to).context("server mengalihkan ke alamat yang tidak valid")?;
+                continue;
+            }
+            let body = body(r, 200 * 1024).await?;
+            if !status.is_success() {
+                bail!("server menjawab {status}{}", reason(serde_json::from_slice(&body).ok().as_ref()));
+            }
+            return Ok(String::from_utf8_lossy(&body).into_owned());
+        }
+        bail!("server terus mengalihkan ke alamat lain")
     }
 
     pub async fn bytes(&self, url: &str) -> Result<Vec<u8>> {

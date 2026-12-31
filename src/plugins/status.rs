@@ -185,7 +185,7 @@ async fn report(app: &App) -> Result<View> {
     let rpc = tokio::time::timeout(Duration::from_secs(10), asked).await;
     let rpc = matches!(rpc, Ok(Ok(_))).then(|| start.elapsed().as_millis());
     let at = |s: &'static str| Path::new(s);
-    let (ytdlp, ffmpeg, ffprobe, deno, node, tesseract, languages) = tokio::join!(
+    let (ytdlp, ffmpeg, ffprobe, deno, node, tesseract, languages, poppler, edge, espeak) = tokio::join!(
         run(&app.config.ytdlp, "--version"),
         run(at("ffmpeg"), "-version"),
         run(at("ffprobe"), "-version"),
@@ -193,6 +193,9 @@ async fn report(app: &App) -> Result<View> {
         run(at("node"), "--version"),
         run(at("tesseract"), "--version"),
         run(at("tesseract"), "--list-langs"),
+        run(at("pdfinfo"), "-v"),
+        run(at("edge-tts"), "--version"),
+        run(at("espeak-ng"), "--version"),
     );
     let data = app.config.data_dir.clone();
     let (used, disk) =
@@ -304,6 +307,18 @@ async fn report(app: &App) -> Result<View> {
             }
         }
         (t, _) => simple(r, "tesseract", t, "ocr"),
+    };
+    r = simple(r, "poppler", &poppler, "pdf");
+    let own = app.config.tts.as_ref().map(|p| p.display().to_string());
+    let speech = match (own, &edge, &espeak) {
+        (Some(p), ..) => Some(p),
+        (None, Tool::Works(_), _) => Some("edge-tts, lewat Microsoft".into()),
+        (None, _, Tool::Works(_)) => Some("espeak-ng, offline".into()),
+        _ => None,
+    };
+    r = match speech {
+        Some(name) => r.row(Good, "Suara", name, ""),
+        None => r.row(Off, "Suara", "belum terpasang (tts)", ""),
     };
     r = match &app.config.ai {
         Some(ai) => r.row(Good, "AI", ai.model.as_str(), ""),

@@ -127,7 +127,8 @@ async fn run(app: Arc<App>, msg: Message, mine: bool, call: Call) {
     let work = async {
         match call.what {
             What::Builtin(f) => f(&ctx).await,
-            What::Script => crate::plugins::scripts::run_script(&ctx, &call.name).await,
+            // Boxed like the commands: it is large, and would make every update as large.
+            What::Script => Box::pin(crate::plugins::scripts::run_script(&ctx, &call.name)).await,
         }
     };
     // Dropping `work` is what stops it, so commands clean up after themselves in `Drop`.

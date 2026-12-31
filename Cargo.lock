@@ -706,10 +706,11 @@ dependencies = [
 
 [[package]]
 name = "ferrobot"
-version = "0.11.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "base64 0.22.1",
  "cosmic-text",
  "crc32fast",
  "fastrand",

@@ -86,7 +86,7 @@ impl App {
         Ok(Self {
             client,
             session,
-            scripts: Scripts::new(config.scripts_dir(), store.clone()),
+            scripts: Scripts::new(config.scripts_dir(), store.clone(), zone.clone()),
             store,
             config,
             me,

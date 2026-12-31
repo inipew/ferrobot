@@ -292,7 +292,8 @@ async fn running_commands_can_be_cancelled() {
     s.until("list", |w| w.edits.iter().any(|e| e.contains("sh echo mulai"))).await;
     s.full(replying(message(3, ME, false, ".cancel"), 1));
     s.until("cancelled", |w| w.edits.iter().any(|e| e.contains("❌ dibatalkan"))).await;
-    assert!(s.app.tasks.list().is_empty());
+    // `.cancel` itself is on the list until it has answered.
+    s.until("nothing left", |_| s.app.tasks.list().is_empty()).await;
 }
 
 #[tokio::test]
@@ -1666,4 +1667,177 @@ async fn captcha_works_without_join_messages_and_limits_raids() {
     crate::dispatch::tick(&s.app).await;
     s.until("released", |w| w.banned.len() == 18).await;
     assert!(free(&s, BUDI) && free(&s, 1007));
+}
+
+#[tokio::test]
+async fn packaged_scripts_reach_their_sites_only() {
+    let s = start().await;
+    let json = |v: serde_json::Value| serde_json::to_vec(&v).unwrap();
+    let (address, log) = http(vec![
+        ("api.aladhan.com/v1/timingsByCity/", 200, json(serde_json::json!({"data": {"timings":
+            {"Imsak": "04:02", "Fajr": "04:12 (WIB)", "Sunrise": "05:30", "Dhuhr": "11:50", "Asr": "15:15", "Maghrib": "18:05", "Isha": "19:20"}}}))),
+        ("api.github.com/repos/a/b", 200, json(serde_json::json!({"html_url": "https://github.com/a/b", "full_name": "a/b",
+            "description": "x < y", "stargazers_count": 5, "forks_count": 1, "open_issues_count": 0, "language": null,
+            "license": null, "pushed_at": "2026-12-31T00:00:00Z"}))),
+        ("api.dictionaryapi.dev/api/v2/entries/en/rust", 200, json(serde_json::json!([{"word": "rust", "phonetic": "/ɹʌst/",
+            "meanings": [{"partOfSpeech": "noun", "definitions": [{"definition": "Iron oxide."}]}]}]))),
+        ("api.dictionaryapi.dev/", 404, json(serde_json::json!({"title": "No Definitions Found", "message": "tak ada"}))),
+        ("api.jikan.moe/v4/anime", 200, json(serde_json::json!({"data": [{"url": "https://m/1", "title": "Frieren", "title_english": null,
+            "genres": [{"name": "Adventure"}, {"name": "Drama"}], "type": "TV", "episodes": 28, "status": "Finished", "score": 9.3,
+            "year": 2023, "synopsis": "S".repeat(600)}]}))),
+    ]).await;
+    *s.app.web.reroute.lock().unwrap() = Some(address);
+    let t = command(&s, 1, ".paket azan gh kamus anime").await;
+    assert!(t.contains("🌐 api.aladhan.com"), "{t}");
+    let t = last_edit(&s, 2, ".azan bandung", "Subuh").await;
+    assert!(t.contains("Subuh: 04:12\n") && t.contains("Isya: 19:20"), "{t}");
+    let r = log.lock().unwrap()[0].clone();
+    assert!(r.contains("city=bandung") && r.contains("method=20"), "{r}");
+    assert!(command(&s, 3, ".azan").await.contains("🕌 bandung"));
+    let t = last_edit(&s, 4, ".gh https://github.com/a/b", "a/b").await;
+    assert!(t.contains("x < y") && t.contains("⭐ 5") && !t.contains("Lisensi"), "{t}");
+    last_edit(&s, 5, ".kamus Rust", "1. Iron oxide.").await;
+    last_edit(&s, 6, ".kamus zzz", "tak ada").await;
+    let t = last_edit(&s, 7, ".anime frieren", "Frieren").await;
+    assert!(t.contains("Adventure, Drama") && t.contains("9.3") && t.contains("SSS…"), "{t}");
+
+    // Other sites, plain HTTP and too many requests are refused.
+    let n = log.lock().unwrap().len();
+    for (id, body, want) in [
+        (10, "http_text(\"https://evil.com/\")", "tidak boleh membuka https://evil.com"),
+        (11, "http_text(\"http://a.b/\")", "tidak boleh membuka http://a.b"),
+        (12, "http_text(\"https://a.b:8443/\")", "tidak boleh membuka"),
+        (13, "http_text(\"https://a.b@evil.com/\")", "tidak boleh membuka https://evil.com"),
+    ] {
+        s.app.scripts.install("nakal", &format!("//! x\n//! internet: a.b\nfn run(c) {{ {body} }}")).unwrap();
+        last_edit(&s, id, ".nakal", want).await;
+    }
+    assert_eq!(log.lock().unwrap().len(), n);
+    s.app.scripts.install("banyak",
+        "//! x\n//! internet: api.jikan.moe\nfn run(c) { for i in 0..20 { http_text(\"https://api.jikan.moe/v4/anime\"); } }").unwrap();
+    last_edit(&s, 20, ".banyak", "maksimal 10").await;
+    assert_eq!(log.lock().unwrap().len(), n + 10);
+    last_edit(&s, 21, ".eval http_text(\"https://a.b\")", "script yang terpasang").await;
+}
+
+#[tokio::test]
+async fn scripts_can_edit_and_be_cancelled() {
+    let s = start().await;
+    command(&s, 1, ".paket ketik").await;
+    let from = edits(&s);
+    s.full(message(2, ME, false, ".ketik abc"));
+    s.until("typed", |w| w.edits.last().is_some_and(|e| e.ends_with("abc"))).await;
+    let all: Vec<String> = s.world.lock().unwrap().edits[from..].to_vec();
+    assert_eq!(all, ["a▌", "ab▌", "abc"].map(|t| format!("{MARK}{t}")));
+
+    s.app.scripts.install("lama", "//! x\nfn run(c) { edit(\"mulai\"); sleep(60000); edit(\"akhir\"); \"selesai\" }").unwrap();
+    s.full(message(3, ME, false, ".lama"));
+    s.until("started", |w| w.edits.last().is_some_and(|e| e.contains("mulai"))).await;
+    assert!(command(&s, 4, ".cancel semua").await.contains("lama"));
+    s.until("over", |_| s.app.tasks.list().is_empty()).await;
+    s.settle().await;
+    assert!(!s.world.lock().unwrap().edits.iter().any(|e| e.contains("akhir") || e.contains("selesai")));
+}
+
+fn has(program: &str, arg: &str) -> bool {
+    std::process::Command::new(program).arg(arg).output().is_ok()
+}
+
+/// With the real Poppler programs.
+#[tokio::test]
+async fn pdf_tools() {
+    if !has("pdfinfo", "-v") {
+        eprintln!("poppler missing, skipped");
+        return;
+    }
+    let s = start().await;
+    let name = |n: &str| {
+        grammers_client::tl::types::DocumentAttributeFilename { file_name: n.into() }.into()
+    };
+    let last = |s: &Server| s.world.lock().unwrap().media.last().unwrap().bytes.clone();
+    // Two pictures of an album make two pages.
+    s.world.lock().unwrap().file = include_bytes!("../assets/test-ocr.png").to_vec();
+    for id in [20, 21] {
+        let mut m = message(id, ME, false, "");
+        m.media = Some(document(id as i64, "image/png", 9, vec![]));
+        m.grouped_id = Some(9);
+        s.full(m);
+    }
+    s.full(replying(message(22, ME, false, ".pdf struk"), 20));
+    s.until("pdf", |w| w.media.len() == 1).await;
+    let made = last(&s);
+    assert!(made.starts_with(b"%PDF-1.4"));
+    assert!(format!("{:?}", s.world.lock().unwrap().media[0].attributes).contains("struk.pdf"));
+
+    // All further documents have this content.
+    s.world.lock().unwrap().file = made.clone();
+    let mut m = message(30, ME, false, "");
+    m.media = Some(document(30, "application/pdf", made.len(), vec![name("a.pdf")]));
+    s.full(m);
+    let run = |id: i32, text: &str| s.full(replying(message(id, ME, false, text), 30));
+    run(31, ".pdf");
+    s.until("info", |w| w.edits.last().is_some_and(|e| e.contains("Halaman: 2"))).await;
+    run(32, ".pdf teks");
+    s.until("no text", |w| w.edits.last().is_some_and(|e| e.contains("mungkin hasil scan"))).await;
+    run(33, ".pdf foto 1-2");
+    s.until("pictures", |w| w.media.len() == 3).await;
+    {
+        let w = s.world.lock().unwrap();
+        assert!(w.media[2].photo);
+        let img = image::load_from_memory(&w.media[2].bytes).unwrap();
+        assert_eq!(img.width(), 2200, "the right way round and in proportion");
+        assert!((img.height() as i32 - 660).abs() < 3);
+        // White paper with a little ink, not black.
+        let l = img.to_luma8();
+        let mean = l.pixels().map(|p| p.0[0] as u64).sum::<u64>() / (l.width() * l.height()) as u64;
+        assert!((200..255).contains(&mean), "{mean}");
+    }
+    run(34, ".pdf ambil 2,1,2");
+    s.until("cut", |w| w.media.len() == 4).await;
+    run(35, ".pdf ambil 3");
+    s.until("no such page", |w| w.edits.last().is_some_and(|e| e.contains("punya 2 halaman"))).await;
+
+    // The second PDF of the chat; the one of someone else's chat does not count.
+    let mut m = message(36, ME, false, "");
+    m.media = Some(document(36, "application/pdf", made.len(), vec![name("b.pdf")]));
+    s.full(m);
+    let mut m = message(37, BUDI, false, "");
+    m.media = Some(document(37, "application/pdf", made.len(), vec![name("rahasia.pdf")]));
+    s.full(m);
+    run(38, ".pdf gabung");
+    s.until("merged", |w| w.media.len() == 5).await;
+    s.settle().await;
+    let pages = |bytes: &[u8]| {
+        let f = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(f.path(), bytes).unwrap();
+        let o = std::process::Command::new("pdfinfo").arg(f.path()).output().unwrap();
+        let o = String::from_utf8(o.stdout).unwrap();
+        o.lines().find_map(|l| l.strip_prefix("Pages:")).unwrap().trim().parse::<u32>().unwrap()
+    };
+    let w = s.world.lock().unwrap();
+    assert_eq!((pages(&w.media[3].bytes), pages(&w.media[4].bytes)), (3, 4));
+    assert!(w.sent.last().unwrap().1.contains("1. a\n2. b"), "{:?}", w.sent.last());
+}
+
+/// With the real espeak-ng and ffmpeg.
+#[tokio::test]
+async fn text_becomes_a_voice_message() {
+    use grammers_client::tl::enums::DocumentAttribute as A;
+    if !has("espeak-ng", "--version") || !has("ffmpeg", "-version") {
+        eprintln!("espeak-ng or ffmpeg missing, skipped");
+        return;
+    }
+    let s = start().await;
+    s.full(message(1, ME, false, "selamat pagi semuanya"));
+    s.full(replying(message(2, ME, false, ".tts"), 1));
+    s.until_slow("voice", |w| w.media.len() == 1).await;
+    s.full(message(3, ME, false, ".tts -en -cowok good morning"));
+    s.until_slow("second", |w| w.media.len() == 2).await;
+    for m in &s.world.lock().unwrap().media {
+        assert_eq!(m.mime, "audio/ogg");
+        assert!(m.attributes.iter().any(|a| matches!(a, A::Audio(x) if x.voice && x.duration > 0)));
+        assert!(m.bytes.starts_with(b"OggS"));
+    }
+    last_edit(&s, 4, ".tts -su wilujeng", "tidak punya bahasa su").await;
+    last_edit(&s, 5, ".tts", "tulis teksnya").await;
 }

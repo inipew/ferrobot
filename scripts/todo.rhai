@@ -17,7 +17,7 @@ fn run(ctx) {
     let out = "<b>📝 Tugas</b>";
     let i = 1;
     for item in items {
-        out += `\n${i}. ${esc(item)}`;
+        out += "\n" + `${i}. ${esc(item)}`;
         i += 1;
     }
     #{ html: out }

@@ -76,13 +76,15 @@ Setiap orang dibatasi 20 pesan per menit. Mengganti `bot_token` ke bot lain bera
 | files | `dl` `ul` `ls` |
 | archive | `zip` `unzip` |
 | ocr | `ocr` |
+| pdf | `pdf` |
+| tts | `tts` |
 | internet | `cuaca` `wiki` `kurs` `paste` `web` |
 | ytdlp | `yt` `song` `yts` `ytcookies` |
 | feeds | `rss` `feeds` `unrss` |
 | ai | `ai` |
 | botpm | `botpm` `botcmd` `botcmds` `delbotcmd` `share` `shares` `unshare` |
 | misc | `id` `whois` `chatinfo` `tr` `react` `fsave` |
-| scripts | `eval` `install` `uninstall` `reload` |
+| scripts | `eval` `paket` `install` `uninstall` `reload` |
 | shell | `sh` (mati secara default) |
 | status | `status` |
 | backup | `backup` `restore` |
@@ -209,6 +211,20 @@ Font bawaan di `assets/` (Open Sans, Noto Emoji) berlisensi OFL.
 - `.unzip` mengekstrak ke folder downloads, `.unzip kirim` mengirim isinya ke chat. ZIP bersandi:
   `.unzip <sandi>`
 
+### PDF dan teks ke suara
+
+- `.pdf [nama]` (reply foto atau album): jadikan PDF
+- Reply ke PDF: `.pdf` untuk info, `.pdf teks [2-5]`, `.pdf foto [1-3]`, `.pdf ambil 2-5,8`
+- `.pdf gabung`: reply ke PDF pertama. Semua PDF di chat itu dari situ sampai command-nya disatukan,
+  sampai 20.
+- Selain foto ke PDF, semuanya butuh Poppler: `apt install poppler-utils`, di Termux `pkg install poppler`.
+- `.tts <teks>` atau reply: jadi pesan suara. `.tts -en -cowok good morning`. Butuh ffmpeg dan salah
+  satu dari:
+  - `pip install edge-tts`: terdengar alami, ada bahasa Jawa dan Sunda. **Teksnya dikirim ke Microsoft.**
+  - `apt install espeak-ng`: offline, terdengar seperti robot, tanpa Jawa dan Sunda.
+
+  Kalau dua-duanya terpasang, yang dipakai edge-tts. Ubah dengan `tts` di config.
+
 ## Internet
 
 - `.cuaca bandung`, `.wiki en rust`, `.kurs 100 usd idr`: tanpa API key (Open-Meteo, Wikipedia,
@@ -255,11 +271,28 @@ fn run(ctx) {
 ```
 
 - `ctx`: `args`, `reply`, `reply_name`, `chat`, `chat_id`, `me`
-- Fungsi tambahan: `store_get(k)`, `store_set(k, v)`, `rand(a, b)`, `now()`, `esc(s)`
-- Return teks biasa, `#{ html: "<b>…</b>" }`, atau tidak sama sekali (command dihapus)
+- Data dan teks: `store_get(k)`, `store_set(k, v)`, `rand(a, b)`, `now()`, `date("%d-%m-%Y")`, `esc(s)`,
+  `s.split_first()`, `b64(s)`, `unb64(s)`, `hex(s)`, `unhex(s)`
+- Selama berjalan: `edit("50%")` mengubah pesannya, `sleep(ms)` menunggu
+- Internet: `http_json(url, #{ q: "x" })` dan `http_text(url)`. Situsnya harus disebut di atas script
+- Return teks biasa, `#{ html: "<b>…</b>" }`, atau tidak sama sekali (command dihapus). `throw "pesan"`
+  menampilkan kesalahan
 
-Script tidak punya akses file, jaringan atau shell, dan dihentikan kalau berputar terlalu lama.
-Contoh ada di `scripts/`.
+```rust
+//! Info repo GitHub
+//! internet: api.github.com
+fn run(ctx) {
+    let r = http_json(`https://api.github.com/repos/${ctx.args}`);
+    `⭐ ${r.stargazers_count}`
+}
+```
+
+`.paket` menampilkan script yang ikut di dalam program, `.paket font azan` atau `.paket semua`
+memasangnya. Kodenya ada di `scripts/` sebagai contoh.
+
+Script tidak punya akses file atau shell. Internet hanya ke situs yang disebutnya, lewat HTTPS, dan
+`.install` menampilkan daftarnya. Script bisa membaca pesan yang kamu reply, jadi periksa dulu script
+buatan orang lain yang memakai internet. Satu kali jalan dibatasi 2 menit, 10 permintaan dan 40 edit.
 
 ## Plugin native
 

@@ -1233,7 +1233,7 @@ impl Server {
         });
 
         let dir = tempfile::tempdir().unwrap();
-        let mut config: Config = toml::from_str("api_id = 1\napi_hash = 'x'\nenable_shell = true\n[ai]\nurl = 'https://ai.contoh/v1/'\nmodel = 'm'\nkey = 'kunci'").unwrap();
+        let mut config: Config = toml::from_str("api_id = 1\napi_hash = 'x'\nenable_shell = true\ntts = 'espeak-ng'\n[ai]\nurl = 'https://ai.contoh/v1/'\nmodel = 'm'\nkey = 'kunci'").unwrap();
         // Relative, as with the default `data`: programs may report absolute paths back.
         let up = std::env::current_dir().unwrap().components().skip(1).map(|_| "..").collect::<std::path::PathBuf>();
         config.data_dir = up.join(dir.path().strip_prefix("/").unwrap());

@@ -27,6 +27,7 @@ mod reminders;
 mod schedule;
 mod notes;
 mod ocr;
+mod pdf;
 mod pictures;
 mod pmpermit;
 pub mod scripts;
@@ -35,6 +36,7 @@ mod snips;
 mod status;
 mod stickers;
 mod taglog;
+mod tts;
 
 /// Order matters for `on_message`: pmpermit comes first so that it can stop strangers' messages
 /// from triggering anything else.
@@ -66,6 +68,8 @@ pub fn all() -> Vec<Box<dyn Plugin>> {
         Box::new(clips::Clips),
         Box::new(pictures::Pictures),
         Box::new(ocr::Ocr),
+        Box::new(pdf::Pdf),
+        Box::new(tts::Tts),
         Box::new(archive::Archives),
         Box::new(botpm::BotPm),
         Box::new(misc::Misc),

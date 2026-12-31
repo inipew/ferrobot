@@ -28,6 +28,9 @@ pub struct Config {
     /// The yt-dlp program.
     #[serde(default = "default_ytdlp")]
     pub ytdlp: PathBuf,
+    /// The program for `.tts`: a path to edge-tts or espeak-ng. Default: whichever is installed.
+    #[serde(default)]
+    pub tts: Option<PathBuf>,
     #[serde(default)]
     pub ai: Option<Ai>,
     /// Such as "Asia/Jakarta", for night mode and `{jam}`. Default: that of the system.
