@@ -13,16 +13,17 @@ use tracing::info;
 
 use super::content::Content;
 use crate::app::App;
-use crate::ui::{Button, Keyboard, Text, View, raw};
-use crate::{action, cmd};
 use crate::ctx::{Ctx, mention, peer_name, split_first};
-use crate::plugin::{ActionFn, Answer, Command, Press, Event, Flow, Plugin};
-use crate::util::{esc, fmt_duration, parse_duration};
+use crate::plugin::{ActionFn, Answer, Command, Event, Flow, Plugin, Press};
+use crate::ui::{Button, Keyboard, Text, View, raw};
+use crate::util::{esc, fmt_duration, lock, parse_duration};
+use crate::{action, cmd};
 
 const NS: &str = "afk";
 const SETTINGS: &str = "afkset";
 /// Senders listed in the summary; more are only counted.
 const MAX_MISSED: usize = 40;
+const MAX_KEPT: usize = 500;
 
 #[derive(Default)]
 pub struct Afk {
@@ -102,19 +103,18 @@ fn record(app: &App, m: &Message, u: &User) -> Result<()> {
             _ => write!(who, " di {}", esc(&chat))?,
         }
     }
-    let new = Missed {
-        chat: m.peer_id().to_string(),
-        sender: u.id().to_string(),
-        label: who,
-        count: 1,
-    };
+    let new =
+        Missed { chat: m.peer_id().to_string(), sender: u.id().to_string(), label: who, count: 1 };
     app.store.update(NS, "missed", |list: &mut Vec<Missed>| add_missed(list, new))
 }
 
 fn add_missed(list: &mut Vec<Missed>, new: Missed) {
+    let full = list.len() >= MAX_KEPT;
     match list.iter_mut().find(|x| x.chat == new.chat && x.sender == new.sender) {
         // Keeps the first link: that is where to start reading.
         Some(x) => x.count += 1,
+        // Everyone in a busy group could mention us for days.
+        None if full => {}
         None => list.push(new),
     }
 }
@@ -195,7 +195,7 @@ impl Plugin for Afk {
             // the log chat, where the bot keeps copies of media.
             let id = ev.msg.peer_id();
             if id != app.me.id && !app.is_log_chat(id) && !app.sent_by_bot(ev.msg).await {
-                self.last.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                lock(&self.last).clear();
                 finish(app).await?;
             }
             return Ok(Flow::Continue);
@@ -216,7 +216,7 @@ impl Plugin for Afk {
         }
         {
             let pause = cooldown(app);
-            let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+            let mut last = lock(&self.last);
             last.retain(|_, t| t.elapsed() < pause);
             let key = (ev.msg.peer_id(), user.id());
             if last.contains_key(&key) {

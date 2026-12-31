@@ -16,9 +16,11 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use crate::app::App;
 use crate::dispatch::SUDO;
-use crate::util::{fmt_duration, parse_duration};
+use crate::util::{fmt_duration, lock, parse_duration};
 
 const ADMINS_TTL: Duration = Duration::from_secs(600);
+/// Otherwise every message of a group would ask again.
+const FAILED_TTL: Duration = Duration::from_secs(30);
 const GROUPS_TTL: Duration = Duration::from_secs(3600);
 const MEMBER_TTL: Duration = Duration::from_secs(3600);
 /// Short: someone who just joined should not have to wait.
@@ -28,24 +30,23 @@ const STRANGER_TTL: Duration = Duration::from_secs(5);
 type Timed<T> = (Arc<T>, Instant);
 /// References and titles.
 type Groups = Vec<(PeerRef, String)>;
+/// `None` after a failure, which is remembered for a moment as well.
+type Admins = Arc<AsyncMutex<Option<(Option<Arc<HashSet<PeerId>>>, Instant)>>>;
 
 #[derive(Default)]
 pub struct Cache {
     // Async locks, held during the request: when many messages arrive at once, as in a flood,
-    // the first one asks Telegram and the others wait for its answer.
-    admins: AsyncMutex<HashMap<PeerId, Timed<HashSet<PeerId>>>>,
+    // the first one asks Telegram and the others wait for its answer. One lock per group, so that
+    // a slow answer about one does not hold up all.
+    admins: Mutex<HashMap<PeerId, Admins>>,
     groups: AsyncMutex<Option<Timed<Groups>>>,
     members: Mutex<HashMap<(PeerId, PeerId), (bool, Instant)>>,
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 impl Cache {
     /// After a change of admins.
-    pub async fn forget_admins(&self, chat: PeerId) {
-        self.admins.lock().await.remove(&chat);
+    pub fn forget_admins(&self, chat: PeerId) {
+        lock(&self.admins).remove(&chat);
     }
 
     pub async fn forget_groups(&self) {
@@ -55,12 +56,21 @@ impl Cache {
 
 impl App {
     async fn admins(&self, chat: PeerRef) -> Result<Arc<HashSet<PeerId>>> {
-        let mut cached = self.cache.admins.lock().await;
-        if let Some((set, at)) = cached.get(&chat.id)
-            && at.elapsed() < ADMINS_TTL
-        {
-            return Ok(set.clone());
+        let slot = lock(&self.cache.admins).entry(chat.id).or_default().clone();
+        let mut cached = slot.lock().await;
+        match cached.as_ref() {
+            Some((Some(set), at)) if at.elapsed() < ADMINS_TTL => return Ok(set.clone()),
+            Some((None, at)) if at.elapsed() < FAILED_TTL => {
+                bail!("daftar admin tidak bisa dibaca")
+            }
+            _ => {}
         }
+        let found = self.fetch_admins(chat).await.map(Arc::new);
+        *cached = Some((found.as_ref().ok().cloned(), Instant::now()));
+        found
+    }
+
+    async fn fetch_admins(&self, chat: PeerRef) -> Result<HashSet<PeerId>> {
         let mut set = HashSet::new();
         let mut it = self
             .client
@@ -72,8 +82,6 @@ impl App {
                 set.insert(p.user.id());
             }
         }
-        let set = Arc::new(set);
-        cached.insert(chat.id, (set.clone(), Instant::now()));
         Ok(set)
     }
 
@@ -128,7 +136,7 @@ impl App {
         };
         let mut members = lock(&self.cache.members);
         if members.len() > 5000 {
-            members.clear();
+            members.retain(|_, (yes, at)| *yes && at.elapsed() < MEMBER_TTL);
         }
         members.insert(key, (yes, Instant::now()));
         Ok(yes)

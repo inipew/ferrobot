@@ -1,8 +1,7 @@
 use std::path::Path;
-use std::process::Stdio;
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Result, bail};
 use tokio::process::Command as Process;
 
 use super::clips::send_voice;
@@ -11,7 +10,7 @@ use crate::cmd;
 use crate::config::Config;
 use crate::ctx::Ctx;
 use crate::plugin::{Command, Plugin};
-
+use crate::process;
 /// About three minutes of speech.
 const MAX_CHARS: usize = 3000;
 const MAX_RUN: Duration = Duration::from_secs(120);
@@ -109,16 +108,13 @@ async fn speak(
         }
         "suara.mp3"
     };
-    let run = p.current_dir(dir).stdin(Stdio::null()).kill_on_drop(true).output();
-    let done = match tokio::time::timeout(MAX_RUN, run).await.context("pembuat suara terlalu lama")? {
+    let done = match process::output(p.current_dir(dir), MAX_RUN).await {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        other => other?,
+        other => other.map_err(|e| process::explain(program, e))?,
     };
     let size = std::fs::metadata(dir.join(out)).map_or(0, |m| m.len());
     if !done.status.success() || size == 0 {
-        let errors = String::from_utf8_lossy(&done.stderr);
-        let line = errors.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("tanpa pesan");
-        bail!("gagal membuat suara: {line}");
+        bail!("gagal membuat suara: {}", process::last_line(&done.stderr));
     }
     Ok(Some(out))
 }
@@ -148,7 +144,7 @@ async fn tts(c: &Ctx) -> Result<()> {
             return send_voice(c, &dir.0, &dir.0.join(out)).await;
         }
     }
-    Err(anyhow!("belum ada pembuat suara di mesin bot, coba deps pasang"))
+    bail!("belum ada pembuat suara di mesin bot, coba deps pasang")
 }
 
 #[cfg(test)]
@@ -174,7 +170,8 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();
         let program = d.path().join("edge-tts");
-        std::fs::write(&program, "#!/bin/sh\necho \"$@\" > args; cat teks.txt > suara.mp3\n").unwrap();
+        std::fs::write(&program, "#!/bin/sh\necho \"$@\" > args; cat teks.txt > suara.mp3\n")
+            .unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(d.path().join("teks.txt"), "halo").unwrap();
         let config: Config = toml::from_str("api_id = 1\napi_hash = 'x'").unwrap();

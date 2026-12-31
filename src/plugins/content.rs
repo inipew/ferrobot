@@ -122,7 +122,8 @@ impl Content {
         Ok(match self.media {
             None => None,
             Some(id) => {
-                let found = app.client.get_messages_by_id(self.place.unwrap_or(app.me.peer), &[id]).await?;
+                let found =
+                    app.client.get_messages_by_id(self.place.unwrap_or(app.me.peer), &[id]).await?;
                 let m = found.into_iter().next().flatten().and_then(|m| m.media());
                 Some(m.context("salinan medianya di chat log sudah terhapus")?)
             }
@@ -138,7 +139,8 @@ mod tests {
     fn variants() {
         assert_eq!(pick("satu"), "satu");
         assert_eq!(pick(""), "");
-        let seen: std::collections::HashSet<_> = (0..200).map(|_| pick("a %%% b\n%%%\nc")).collect();
+        let seen: std::collections::HashSet<_> =
+            (0..200).map(|_| pick("a %%% b\n%%%\nc")).collect();
         assert_eq!(seen, ["a", "b", "c"].into());
     }
 }

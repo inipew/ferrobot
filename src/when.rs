@@ -21,8 +21,9 @@ const DAYS: [(&str, Weekday); 7] = [
     ("minggu", Weekday::Sunday),
 ];
 
-pub const HELP: &str =
-    "waktu: 10m, 1h30m, 18:30, besok 08:00, senin 9:00, 25-12 07:00, tiap hari 07:00, tiap senin 9:00, tiap 2h";
+const MAX_SPAN: Duration = Duration::from_secs(20 * 366 * 86400);
+
+pub const HELP: &str = "waktu: 10m, 1h30m, 18:30, besok 08:00, senin 9:00, 25-12 07:00, tiap hari 07:00, tiap senin 9:00, tiap 2h";
 
 /// How something repeats. Times of day are in minutes since midnight.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -61,7 +62,8 @@ fn span(s: &str) -> Option<Duration> {
         total = total.checked_add(parse_duration(&rest[..end])?)?;
         rest = &rest[end..];
     }
-    (!total.is_zero()).then_some(total)
+    // Far beyond any use, and safely within what times can hold.
+    (!total.is_zero() && total <= MAX_SPAN).then_some(total)
 }
 
 /// `7:05`, `07.05`
@@ -82,7 +84,11 @@ fn date(s: &str, today: Date) -> Option<Date> {
         [d, m, y] => Date::new(y, small(m)?, small(d)?).ok(),
         [d, m] => {
             let this = Date::new(today.year(), small(m)?, small(d)?).ok()?;
-            if this >= today { Some(this) } else { Date::new(today.year() + 1, small(m)?, small(d)?).ok() }
+            if this >= today {
+                Some(this)
+            } else {
+                Date::new(today.year() + 1, small(m)?, small(d)?).ok()
+            }
         }
         _ => None,
     }
@@ -239,7 +245,18 @@ mod tests {
         assert_eq!(t("5-1 07:00 a").0, "2027-01-05 07:00:00");
         assert_eq!(t("2027-03-01 a").0, "2027-03-01 08:00:00");
         assert_eq!(t("1/2/2027 10:00").0, "2027-02-01 10:00:00");
-        for bad in ["", "nanti makan", "5 menit", "25:00 a", "2020-01-01 a", "31-2 a", "10", "m"] {
+        for bad in [
+            "",
+            "nanti makan",
+            "5 menit",
+            "25:00 a",
+            "2020-01-01 a",
+            "31-2 a",
+            "10",
+            "m",
+            "99999999999999w a",
+            "tiap 9999999999999999999s a",
+        ] {
             assert!(parse(bad, &now()).is_err(), "{bad}");
         }
     }

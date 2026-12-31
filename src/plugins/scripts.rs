@@ -6,6 +6,7 @@ use grammers_client::media::Media;
 use rhai::Map;
 use tokio::sync::mpsc;
 
+use super::files::fetch;
 use crate::cmd;
 use crate::ctx::{Ctx, peer_name};
 use crate::dispatch::explain;
@@ -42,8 +43,20 @@ impl Plugin for ScriptPlugin {
     }
     fn commands(&self) -> Vec<Command> {
         vec![
-            cmd!(Owner, ["eval", "calc"], "<kode>", "Jalankan ekspresi Rhai, misalnya 2 ** 10", eval),
-            cmd!(Owner, ["install"], "", "Pasang file .rhai yang di-reply sebagai command", install),
+            cmd!(
+                Owner,
+                ["eval", "calc"],
+                "<kode>",
+                "Jalankan ekspresi Rhai, misalnya 2 ** 10",
+                eval
+            ),
+            cmd!(
+                Owner,
+                ["install"],
+                "",
+                "Pasang file .rhai yang di-reply sebagai command",
+                install
+            ),
             cmd!(
                 Owner,
                 ["paket"],
@@ -77,7 +90,9 @@ pub async fn run_script(c: &Ctx, name: &str) -> Result<()> {
                     tokio::time::sleep(Duration::from_millis(ms).min(MAX_TIME)).await;
                     Ok(String::new())
                 }
-                Ask::Edit(_) if edits >= MAX_EDITS => Err(format!("terlalu banyak edit, maksimal {MAX_EDITS}")),
+                Ask::Edit(_) if edits >= MAX_EDITS => {
+                    Err(format!("terlalu banyak edit, maksimal {MAX_EDITS}"))
+                }
                 Ask::Edit(o) => {
                     edits += 1;
                     if let Some(t) = shown {
@@ -103,7 +118,8 @@ pub async fn run_script(c: &Ctx, name: &str) -> Result<()> {
         }
     };
     let both = async { tokio::join!(c.app.scripts.run(name, m, Some(tx)), serve).0 };
-    let out = tokio::time::timeout(MAX_TIME, both).await.context("script berjalan terlalu lama")??;
+    let out =
+        tokio::time::timeout(MAX_TIME, both).await.context("script berjalan terlalu lama")??;
     match out {
         None => c.delete_command().await,
         Some(o) if o.text.trim().is_empty() => bail!("script tidak menghasilkan teks"),
@@ -189,14 +205,7 @@ async fn install(c: &Ctx) -> Result<()> {
     if doc.size().is_none_or(|s| s > MAX_SCRIPT) {
         bail!("script terlalu besar");
     }
-    let mut src = vec![];
-    let mut it = c.app.client.iter_download(&doc);
-    while let Some(chunk) = it.next().await? {
-        src.extend(chunk);
-        if src.len() > MAX_SCRIPT {
-            bail!("script terlalu besar");
-        }
-    }
+    let src = fetch(c, &doc, MAX_SCRIPT).await?;
     let src = String::from_utf8(src).context("file itu bukan teks UTF-8")?;
     c.app.scripts.install(&name, &src)?;
     let access = access(c, &name);

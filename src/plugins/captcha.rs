@@ -17,7 +17,7 @@ use crate::ctx::{Ctx, mention, peer_name};
 use crate::dispatch::explain;
 use crate::plugin::{ActionFn, Answer, Command, Event, Flow, Plugin, Press};
 use crate::ui::{Button, Keyboard, Text, View};
-use crate::util::{esc, fmt_duration, parse_duration};
+use crate::util::{PerMinute, Rate, esc, fmt_duration, lock, parse_duration};
 use crate::{action, cmd};
 
 /// Settings, by group.
@@ -26,6 +26,8 @@ const NS: &str = "captcha";
 const WAIT: &str = "captcha:wait";
 /// When someone was let through, with the same key.
 const PASSED: &str = "captcha:passed";
+/// When someone was removed, with the same key.
+const FAILED: &str = "captcha:failed";
 
 const DAY: i64 = 86400;
 /// Questions posted per minute and group, so that a raid does not flood it.
@@ -74,11 +76,10 @@ struct Waiting {
 }
 
 /// New members stay muted until they press the right button.
-#[derive(Default)]
 pub struct Captcha {
     /// People who may write, and how long to believe that.
     known: Mutex<HashMap<String, Instant>>,
-    posted: Mutex<HashMap<PeerId, Vec<Instant>>>,
+    posted: PerMinute<PeerId>,
     /// One newcomer at a time: the join and the first message can arrive together.
     turn: tokio::sync::Mutex<()>,
 }
@@ -87,9 +88,10 @@ fn key(chat: PeerId, user: PeerId) -> String {
     format!("{chat}:{user}")
 }
 
-/// Whether this person has yet to answer. They are greeted afterwards.
-pub fn waiting(app: &App, chat: PeerId, user: PeerId) -> bool {
-    app.store.has(WAIT, &key(chat, user))
+/// Whether this person has yet to answer, or was removed because they did not.
+pub fn holds(app: &App, chat: PeerId, user: PeerId) -> bool {
+    let key = key(chat, user);
+    app.store.has(WAIT, &key) || app.store.has(FAILED, &key)
 }
 
 #[derive(PartialEq, Debug)]
@@ -102,10 +104,8 @@ enum Member {
 }
 
 async fn member(app: &App, chat: PeerRef, user: PeerRef) -> Result<Member> {
-    let request = tl::functions::channels::GetParticipant {
-        channel: chat.into(),
-        participant: user.into(),
-    };
+    let request =
+        tl::functions::channels::GetParticipant { channel: chat.into(), participant: user.into() };
     let found = match app.client.invoke(&request).await {
         Err(e) if e.is("USER_NOT_PARTICIPANT") => return Ok(Member::Gone),
         other => other?,
@@ -135,9 +135,11 @@ fn question(w: &Waiting, secs: u64) -> View {
         PICTURES[w.answer].1
     );
     let button = |i: usize| Button::call(PICTURES[i].0, "captcha", format!("{key}:{i}"));
-    let keys = Keyboard::new()
-        .grid(3, shown.into_iter().map(button))
-        .row([Button::call("Loloskan (admin)", "captcha", format!("{key}:ok"))]);
+    let keys = Keyboard::new().grid(3, shown.into_iter().map(button)).row([Button::call(
+        "Loloskan (admin)",
+        "captcha",
+        format!("{key}:ok"),
+    )]);
     View::html(html).keys(keys)
 }
 
@@ -171,20 +173,32 @@ async fn let_in(app: &Arc<App>, w: &Waiting) -> Result<()> {
 }
 
 async fn throw_out(app: &App, w: &Waiting, why: &str) -> Result<()> {
+    let now = app.now().timestamp().as_second();
+    app.store.set(FAILED, &key(w.chat.id, w.user.id), &now)?;
     delete_question(app, w).await;
     app.client.kick_participant(w.chat, w.user).await?;
     info!("captcha: {} dikeluarkan dari {}, {why}", w.user.id, w.chat.id);
     Ok(())
 }
 
+impl Default for Captcha {
+    fn default() -> Self {
+        Self {
+            known: Mutex::default(),
+            posted: PerMinute::new(PER_MINUTE),
+            turn: Default::default(),
+        }
+    }
+}
+
 impl Captcha {
     fn is_known(&self, key: &str) -> bool {
-        let known = self.known.lock().unwrap_or_else(|e| e.into_inner());
+        let known = lock(&self.known);
         known.get(key).is_some_and(|t| Instant::now() < *t)
     }
 
     fn know(&self, key: String, secs: u64) {
-        let mut known = self.known.lock().unwrap_or_else(|e| e.into_inner());
+        let mut known = lock(&self.known);
         if known.len() > 5000 {
             known.retain(|_, t| Instant::now() < *t);
         }
@@ -192,18 +206,7 @@ impl Captcha {
     }
 
     fn forget(&self, key: &str) {
-        self.known.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
-    }
-
-    fn may_post(&self, chat: PeerId) -> bool {
-        let mut all = self.posted.lock().unwrap_or_else(|e| e.into_inner());
-        let times = all.entry(chat).or_default();
-        times.retain(|t| t.elapsed() < Duration::from_secs(60));
-        let ok = times.len() < PER_MINUTE;
-        if ok {
-            times.push(Instant::now());
-        }
-        ok
+        lock(&self.known).remove(key);
     }
 
     /// Mutes a newcomer and asks the question. Returns whether they have to answer.
@@ -281,7 +284,7 @@ impl Captcha {
 
     /// Posts the question if the limit allows it; else the timer tries again.
     async fn post(&self, app: &Arc<App>, mut w: Waiting, rule: &Rule) -> Result<()> {
-        if !self.may_post(w.chat.id) {
+        if self.posted.hit(w.chat.id) != Rate::Fine {
             return Ok(());
         }
         let sent = match app.assistant.get() {
@@ -410,6 +413,7 @@ impl Plugin for Captcha {
                     continue;
                 }
                 self.forget(&key);
+                app.store.remove(FAILED, &key)?;
                 self.check(app, m, chat, id, &rule).await?;
             }
             return Ok(Flow::Continue);
@@ -445,10 +449,8 @@ impl Plugin for Captcha {
                 warn!("captcha {key}: {e:#}");
             }
         }
-        for key in app.store.keys(PASSED) {
-            if app.store.get::<i64>(PASSED, &key).is_none_or(|t| t < now - DAY) {
-                app.store.remove(PASSED, &key)?;
-            }
+        for ns in [PASSED, FAILED] {
+            app.store.retain(ns, |_, t: i64| t >= now - DAY)?;
         }
         Ok(())
     }

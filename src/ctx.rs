@@ -7,7 +7,7 @@ use grammers_client::parsers::parse_html_message;
 use grammers_client::peer::Peer;
 use grammers_client::{InvocationError, tl};
 use grammers_session::types::{PeerId, PeerKind, PeerRef};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OnceCell};
 
 use crate::app::{App, guard};
 use crate::ui::{View, to_html};
@@ -19,6 +19,7 @@ pub struct Ctx {
     pub msg: Message,
     pub mine: bool,
     pub args: String,
+    replied: OnceCell<Option<Message>>,
     /// The reply being used as output when the command came from a sudo user.
     output: Mutex<Option<Message>>,
 }
@@ -71,11 +72,7 @@ pub fn topic_of(m: &Message) -> Option<i32> {
 pub fn reply_id_of(m: &Message) -> Option<i32> {
     match m.reply_header()? {
         tl::enums::MessageReplyHeader::Header(h) => {
-            if h.forum_topic && h.reply_to_top_id.is_none() {
-                None
-            } else {
-                h.reply_to_msg_id
-            }
+            if h.forum_topic && h.reply_to_top_id.is_none() { None } else { h.reply_to_msg_id }
         }
         _ => None,
     }
@@ -83,7 +80,7 @@ pub fn reply_id_of(m: &Message) -> Option<i32> {
 
 impl Ctx {
     pub fn new(app: Arc<App>, msg: Message, mine: bool, args: String) -> Self {
-        Self { app, msg, mine, args, output: Mutex::new(None) }
+        Self { app, msg, mine, args, replied: OnceCell::new(), output: Mutex::new(None) }
     }
 
     pub async fn chat(&self) -> Result<PeerRef> {
@@ -99,7 +96,8 @@ impl Ctx {
         if reply_id_of(&self.msg).is_none() {
             return Ok(None);
         }
-        Ok(self.msg.get_reply().await?)
+        // Many commands ask for it more than once, and each time would be a request.
+        Ok(self.replied.get_or_try_init(|| self.msg.get_reply()).await?.clone())
     }
 
     pub async fn need_reply(&self) -> Result<Message> {
@@ -138,10 +136,8 @@ impl Ctx {
             match out.as_ref() {
                 Some(m) => m.edit(body).await,
                 None => {
-                    let sent = self
-                        .app
-                        .send(self.chat().await?, Some(self.msg.id()), html, None)
-                        .await?;
+                    let sent =
+                        self.app.send(self.chat().await?, Some(self.msg.id()), html, None).await?;
                     *out = Some(sent);
                     Ok(())
                 }
@@ -181,6 +177,12 @@ impl Ctx {
         Ok(())
     }
 
+    /// Sends something new in the place of the command.
+    pub async fn answer(&self, msg: InputMessage) -> Result<()> {
+        self.app.client.send_message(self.chat().await?, msg.reply_to(self.anchor())).await?;
+        self.delete_command().await
+    }
+
     /// Removes the command itself, when it is the owner's.
     pub async fn delete_command(&self) -> Result<()> {
         if self.mine {
@@ -210,17 +212,7 @@ impl Ctx {
 
         let (first, rest) = split_first(&self.args);
         if let Some(name) = first.strip_prefix('@') {
-            let p = self
-                .app
-                .client
-                .resolve_username(name)
-                .await?
-                .with_context(|| format!("@{name} tidak ditemukan"))?;
-            let peer = p
-                .to_ref()
-                .await
-                .map_err(|e| anyhow!("{e}"))?
-                .with_context(|| format!("@{name} tidak bisa diakses"))?;
+            let (p, peer) = self.app.by_username(name).await?;
             return Ok(Target { peer, name: peer_name(&p), rest: rest.into() });
         }
         if let Ok(n) = first.parse::<i64>() {

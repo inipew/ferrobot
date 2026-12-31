@@ -10,7 +10,7 @@ use crate::cmd;
 use crate::ctx::Ctx;
 use crate::plugin::{Command, Event, Flow, Plugin};
 use crate::ui::{Text, code};
-use crate::util::esc;
+use crate::util::{esc, lock};
 
 /// Marker in an answer that removes the message it answers.
 const DELETE: &str = "{hapus}";
@@ -28,13 +28,13 @@ fn ns(chat: &str) -> String {
 
 /// Case-insensitive match on whole words, so `hai` does not fire inside "sahaina".
 ///
-/// `=hai` only matches a message that is exactly that.
+/// `=hai` only matches a message that is exactly that. Both have to be in lowercase already:
+/// one text is compared with many triggers.
 pub fn matches(text: &str, trigger: &str) -> bool {
     if let Some(exact) = trigger.strip_prefix('=').filter(|t| !t.is_empty()) {
-        return text.trim().to_lowercase() == exact;
+        return text.trim() == exact;
     }
     let word = |c: char| c.is_alphanumeric() || c == '_';
-    let text = text.to_lowercase();
     text.match_indices(trigger).any(|(i, m)| {
         let before = text[..i].chars().next_back();
         let after = text[i + m.len()..].chars().next();
@@ -68,8 +68,8 @@ impl Plugin for Filters {
             return Ok(Flow::Continue);
         }
         let ns = ns(&ev.msg.peer_id().to_string());
-        let keys = ev.app.store.keys(&ns);
-        let Some(key) = keys.into_iter().find(|k| matches(ev.msg.text(), k)) else {
+        let text = ev.msg.text().to_lowercase();
+        let Some(key) = ev.app.store.find(&ns, |k| matches(&text, k)) else {
             return Ok(Flow::Continue);
         };
         // Only asked once a trigger matched: it may need a request to Telegram.
@@ -88,7 +88,7 @@ impl Plugin for Filters {
             }
         }
         {
-            let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+            let mut last = lock(&self.last);
             last.retain(|_, t| t.elapsed() < COOLDOWN);
             if last.insert(format!("{ns}/{key}"), Instant::now()).is_some() {
                 return Ok(Flow::Continue);
@@ -137,7 +137,9 @@ async fn stop(c: &Ctx) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::matches;
+    fn matches(text: &str, trigger: &str) -> bool {
+        super::matches(&text.to_lowercase(), trigger)
+    }
 
     #[test]
     fn whole_words() {

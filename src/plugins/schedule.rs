@@ -121,12 +121,8 @@ async fn schedule(c: &Ctx) -> Result<()> {
         return c.show(text).await;
     };
 
-    let mut n = 0u32;
-    c.app.store.update("counter", NS, |last: &mut u32| {
-        *last += 1;
-        n = *last;
-    })?;
-    c.app.store.set(NS, &n.to_string(), &Planned { chat, title, content, at, every })?;
+    let n = c.app.store.number(NS)?;
+    c.app.store.set(NS, &n, &Planned { chat, title, content, at, every })?;
     let text = Text::new()
         .title("📅 Pesan berulang disimpan")
         .field("Ulang", every.label())
@@ -136,18 +132,17 @@ async fn schedule(c: &Ctx) -> Result<()> {
 }
 
 fn list(app: &App) -> View {
-    let keys = app.store.keys(NS);
-    if keys.is_empty() {
+    let all = app.store.numbered::<Planned>(NS);
+    if all.is_empty() {
         return Text::new().line("Tidak ada pesan berulang").into();
     }
     let mut text = Text::new().title("📅 Pesan berulang");
-    for id in &keys {
-        let Some(p) = app.store.get::<Planned>(NS, id) else { continue };
+    for (id, p) in &all {
         let what = plain(&p.content.html);
         let what = truncate(what.lines().next().unwrap_or("(media)"), 50);
         text = text.line(format!("{id}. {} → {}: {what}", p.every.label(), p.title));
     }
-    let stop = keys.iter().take(20).map(|id| Button::call(format!("🗑 {id}"), "sched", id));
+    let stop = all.iter().take(20).map(|(id, _)| Button::call(format!("🗑 {id}"), "sched", id));
     View::new(text).keys(Keyboard::new().grid(5, stop).row([Button::call("✖️ Tutup", CLOSE, "")]))
 }
 

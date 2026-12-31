@@ -85,18 +85,23 @@ async fn warn(c: &Ctx) -> Result<()> {
 async fn unwarn(c: &Ctx) -> Result<()> {
     need_group(c)?;
     let t = c.other_target().await?;
-    let mut left = None;
-    c.app.store.update(&ns(c.msg.peer_id()), &t.peer.id.to_string(), |l: &mut Vec<String>| {
-        left = l.pop().map(|_| l.len());
-    })?;
-    let left = left.context("dia tidak punya peringatan")?;
+    let (ns, key) = (ns(c.msg.peer_id()), t.peer.id.to_string());
+    let mut l: Vec<String> = c.app.store.get(&ns, &key).unwrap_or_default();
+    l.pop().context("dia tidak punya peringatan")?;
+    let left = l.len();
+    if left == 0 {
+        c.app.store.remove(&ns, &key)?;
+    } else {
+        c.app.store.set(&ns, &key, &l)?;
+    }
     c.say(format!("✅ Peringatan terakhir {} dicabut, sisa {left}", t.link())).await
 }
 
 async fn warns(c: &Ctx) -> Result<()> {
     need_group(c)?;
     let t = c.target().await?;
-    let l: Vec<String> = c.app.store.get(&ns(c.msg.peer_id()), &t.peer.id.to_string()).unwrap_or_default();
+    let l: Vec<String> =
+        c.app.store.get(&ns(c.msg.peer_id()), &t.peer.id.to_string()).unwrap_or_default();
     let (limit, _) = rules(&c.app, c.msg.peer_id());
     let head = format!("⚠️ {}: {}/{limit}", t.link(), l.len());
     c.show(Text::new().line(raw(head)).numbered(l)).await

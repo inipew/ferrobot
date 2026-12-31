@@ -149,7 +149,8 @@ impl Registry {
         let mut actions = HashMap::new();
         for (p, _) in &plugins {
             let own = p.actions().into_iter().map(|a| (a, false));
-            for ((name, run), public) in own.chain(p.public_actions().into_iter().map(|a| (a, true)))
+            for ((name, run), public) in
+                own.chain(p.public_actions().into_iter().map(|a| (a, true)))
             {
                 let new = name != CLOSE && actions.insert(name, (run, public)).is_none();
                 assert!(new, "duplicate route {name}");
@@ -226,7 +227,49 @@ mod tests {
     #[test]
     fn registry_has_no_duplicates_and_keeps_dangerous_commands_private() {
         let r = Registry::new(crate::plugins::all());
-        for n in ["sh", "eval", "sudo", "install", "dl", "ul", "restart", "shutdown", "approve", "block", "alias", "backup", "restore", "logs", "cancel", "ls", "zombies", "gban", "guard", "fsub", "paste", "web", "yt", "song", "ytcookies", "ai", "rss", "botpm", "botcmd", "share", "unshare", "zip", "unzip", "ocr", "status", "captcha", "paket", "pdf", "tts", "update", "deps"] {
+        for n in [
+            "sh",
+            "eval",
+            "sudo",
+            "install",
+            "dl",
+            "ul",
+            "restart",
+            "shutdown",
+            "approve",
+            "block",
+            "alias",
+            "backup",
+            "restore",
+            "logs",
+            "cancel",
+            "ls",
+            "zombies",
+            "gban",
+            "guard",
+            "fsub",
+            "paste",
+            "web",
+            "yt",
+            "song",
+            "ytcookies",
+            "ai",
+            "rss",
+            "botpm",
+            "botcmd",
+            "share",
+            "unshare",
+            "zip",
+            "unzip",
+            "ocr",
+            "status",
+            "captcha",
+            "paket",
+            "pdf",
+            "tts",
+            "update",
+            "deps",
+        ] {
             assert_eq!(r.find(n).expect(n).access, Access::Owner, "{n}");
         }
         assert_eq!(r.find("ping").unwrap().access, Access::Sudo);

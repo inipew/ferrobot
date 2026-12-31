@@ -1,16 +1,16 @@
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use grammers_session::types::PeerRef;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::sync::Arc;
 use tracing::{info, warn};
 
 use crate::app::App;
 use crate::cmd;
 use crate::ctx::{Ctx, peer_name, split_first, topic_of};
 use crate::plugin::{Command, Plugin};
+use crate::tasks::Single;
 use crate::ui::{Text, b, link, truncate};
 use crate::util::esc;
 
@@ -24,7 +24,7 @@ const COMPLAIN: u32 = 8;
 
 #[derive(Default)]
 pub struct Feeds {
-    busy: Arc<AtomicBool>,
+    job: Single,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -61,21 +61,25 @@ fn parse(bytes: &[u8]) -> Result<(String, Vec<Entry>)> {
     Ok((title.trim().to_string(), entries))
 }
 
-/// Entries not seen before, which are then marked as seen.
-fn fresh(seen: &mut Vec<String>, entries: Vec<Entry>) -> Vec<Entry> {
-    let new: Vec<_> = entries.into_iter().filter(|e| !seen.contains(&e.id)).collect();
-    seen.extend(new.iter().map(|e| e.id.clone()));
-    if seen.len() > REMEMBER {
-        seen.drain(..seen.len() - REMEMBER);
-    }
-    new
+/// Entries that are not in `seen` yet.
+fn fresh<'a>(seen: &[String], entries: &'a [Entry]) -> Vec<&'a Entry> {
+    let seen: HashSet<&str> = seen.iter().map(String::as_str).collect();
+    entries.iter().filter(|e| !seen.contains(e.id.as_str())).collect()
+}
+
+/// Forgets the oldest ones, but never what the feed still shows: that would look new again.
+fn trim(seen: &mut Vec<String>, shown: usize) {
+    let extra = seen.len().saturating_sub(shown + REMEMBER);
+    seen.drain(..extra);
 }
 
 async fn check(app: &App, f: &mut Feed) -> Result<()> {
     let (_, entries) = parse(&app.web.bytes(&f.url).await?)?;
-    let new = fresh(&mut f.seen, entries);
+    let new = fresh(&f.seen, &entries);
     // The newest ones, if there are too many.
-    for e in new.iter().skip(new.len().saturating_sub(AT_ONCE)) {
+    let (old, new) = new.split_at(new.len().saturating_sub(AT_ONCE));
+    f.seen.extend(old.iter().map(|e| e.id.clone()));
+    for e in new {
         let title = truncate(&e.title, 300);
         let text = Text::new().line(format!("📰 {}", f.title));
         let text = match &e.url {
@@ -83,7 +87,10 @@ async fn check(app: &App, f: &mut Feed) -> Result<()> {
             None => text.line(b(title)),
         };
         app.send(f.chat, f.topic, &text.html(), None).await?;
+        // Only now: what could not be sent is tried again.
+        f.seen.push(e.id.clone());
     }
+    trim(&mut f.seen, entries.len());
     Ok(())
 }
 
@@ -109,8 +116,12 @@ async fn round(app: &App) -> Result<()> {
             app.store.set(NS, &id, &f)?;
         }
         if let (Err(e), COMPLAIN) = (done, f.failures) {
-            app.log(&format!("📰 Feed {id} ({}) gagal terus: {}", esc(&f.title), esc(&format!("{e:#}"))))
-                .await?;
+            app.log(&format!(
+                "📰 Feed {id} ({}) gagal terus: {}",
+                esc(&f.title),
+                esc(&format!("{e:#}"))
+            ))
+            .await?;
         }
     }
     Ok(())
@@ -123,24 +134,24 @@ impl Plugin for Feeds {
     }
     fn commands(&self) -> Vec<Command> {
         vec![
-            cmd!(Owner, ["rss"], "<url>", "Kirim artikel baru dari feed RSS/Atom ke chat ini, dicek tiap 15 menit", add),
+            cmd!(
+                Owner,
+                ["rss"],
+                "<url>",
+                "Kirim artikel baru dari feed RSS/Atom ke chat ini, dicek tiap 15 menit",
+                add
+            ),
             cmd!(Owner, ["feeds"], "", "Daftar feed", list),
             cmd!(Owner, ["unrss"], "<nomor>", "Hentikan feed", remove),
         ]
     }
 
     async fn on_tick(&self, app: &Arc<App>) -> Result<()> {
-        if app.store.keys(NS).is_empty() || self.busy.swap(true, Ordering::SeqCst) {
-            return Ok(());
+        if !app.store.is_empty(NS) {
+            // On its own, since slow sites must not hold up reminders.
+            let app = app.clone();
+            self.job.start("rss", async move { round(&app).await });
         }
-        // On its own, since slow sites must not hold up reminders.
-        let (app, busy) = (app.clone(), self.busy.clone());
-        tokio::spawn(async move {
-            if let Err(e) = round(&app).await {
-                warn!("rss: {e:#}");
-            }
-            busy.store(false, Ordering::SeqCst);
-        });
         Ok(())
     }
 }
@@ -154,13 +165,8 @@ async fn add(c: &Ctx) -> Result<()> {
     let (title, entries) = parse(&c.app.web.bytes(url).await?)?;
     let latest = entries.last().map(|e| e.title.clone());
     // What is there now is old news.
-    let mut seen = vec![];
-    fresh(&mut seen, entries);
-    let mut n = 0u32;
-    c.app.store.update("counter", NS, |last: &mut u32| {
-        *last += 1;
-        n = *last;
-    })?;
+    let seen = entries.into_iter().map(|e| e.id).collect();
+    let n = c.app.store.number(NS)?;
     let f = Feed {
         chat: c.chat().await?,
         chat_title: c.msg.peer().map(peer_name).unwrap_or_else(|| "chat ini".into()),
@@ -171,7 +177,7 @@ async fn add(c: &Ctx) -> Result<()> {
         next: c.app.now().timestamp().as_second() + EVERY,
         failures: 0,
     };
-    c.app.store.set(NS, &n.to_string(), &f)?;
+    c.app.store.set(NS, &n, &f)?;
     info!("feed {n} ditambahkan: {url}");
     let text = Text::new()
         .title("📰 Feed ditambahkan")
@@ -183,13 +189,12 @@ async fn add(c: &Ctx) -> Result<()> {
 
 async fn list(c: &Ctx) -> Result<()> {
     let mut text = Text::new().title("📰 Feed");
-    let keys = c.app.store.keys(NS);
-    for id in &keys {
-        let Some(f) = c.app.store.get::<Feed>(NS, id) else { continue };
+    let all = c.app.store.numbered::<Feed>(NS);
+    for (id, f) in &all {
         let trouble = if f.failures > 0 { " ⚠️ gagal dibuka" } else { "" };
         text = text.line(format!("{id}. {} → {}{trouble}", f.title, f.chat_title));
     }
-    c.show(text.when(keys.is_empty(), |t| t.line("Belum ada"))).await
+    c.show(text.when(all.is_empty(), |t| t.line("Belum ada"))).await
 }
 
 async fn remove(c: &Ctx) -> Result<()> {
@@ -222,12 +227,13 @@ mod tests {
         let e = |ids: &[u32]| -> Vec<Entry> {
             ids.iter().map(|i| Entry { id: i.to_string(), title: "".into(), url: None }).collect()
         };
-        let mut seen = vec![];
-        assert_eq!(fresh(&mut seen, e(&[1, 2])).len(), 2);
-        assert_eq!(fresh(&mut seen, e(&[2, 3])), e(&[3]));
-        let many: Vec<u32> = (0..1000).collect();
-        fresh(&mut seen, e(&many));
-        assert_eq!(seen.len(), REMEMBER);
-        assert!(fresh(&mut seen, e(&[999])).is_empty());
+        let old = ["1", "2"].map(String::from);
+        assert_eq!(fresh(&old, &e(&[2, 3])), [&e(&[3])[0]]);
+        // A feed longer than what is remembered must not come back again and again.
+        let mut seen: Vec<String> = (0..2000).map(|n| n.to_string()).collect();
+        trim(&mut seen, 1000);
+        assert_eq!(seen.len(), 1000 + REMEMBER);
+        let shown: Vec<u32> = (1000..2000).collect();
+        assert!(fresh(&seen, &e(&shown)).is_empty());
     }
 }

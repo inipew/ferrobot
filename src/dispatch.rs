@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, anyhow};
 use grammers_client::InvocationError;
@@ -11,7 +10,7 @@ use tracing::{debug, warn};
 use crate::app::{App, MARK};
 use crate::ctx::{Ctx, split_first};
 use crate::plugin::{Access, BoxFuture, Event, Flow, parse_command};
-use crate::util::esc;
+use crate::util::{esc, lock};
 
 pub const SUDO: &str = "sudo";
 pub const ALIAS: &str = "alias";
@@ -27,11 +26,10 @@ pub async fn on_update(app: Arc<App>, update: Update) {
 }
 
 pub async fn handle(app: Arc<App>, msg: Message) {
-    // Our own automated output, see `MARK`.
-    if msg.text().starts_with(MARK) {
+    let mine = app.is_mine(&msg);
+    if automatic(&app, &msg, mine) {
         return;
     }
-    let mine = app.is_mine(&msg);
     if let Some(call) = find(&app, &msg, mine) {
         return run(app, msg, mine, call).await;
     }
@@ -46,18 +44,23 @@ pub async fn handle(app: Arc<App>, msg: Message) {
     }
 }
 
+/// Our own automated output, see `MARK`. Only from us: anyone can put that character into a
+/// message, and must not get past pmpermit, captcha and the group rules with it.
+fn automatic(app: &App, msg: &Message, mine: bool) -> bool {
+    let ours = || mine || app.assistant.get().is_some_and(|b| Some(b.id) == msg.sender_id());
+    msg.text().starts_with(MARK) && ours()
+}
+
 /// Lets the owner fix a mistyped command by editing it.
 ///
 /// Telegram also reports an "edit" when a link preview loads or someone reacts. The text is then
 /// the same as before, and running it again could repeat something like a ban or a download.
 async fn edited(app: Arc<App>, msg: Message) {
-    let recent = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .is_ok_and(|now| now.as_secs() as i64 - msg.date().as_second() < EDIT_WINDOW);
-    if msg.edit_hide() || msg.text().starts_with(MARK) {
+    let mine = app.is_mine(&msg);
+    if msg.edit_hide() || automatic(&app, &msg, mine) {
         return;
     }
-    if !app.is_mine(&msg) {
+    if !mine {
         let ev = Event { app: &app, msg: &msg, mine: false };
         for (plugin, _) in &app.registry.plugins {
             if let Err(e) = plugin.on_edit(&ev).await {
@@ -66,13 +69,11 @@ async fn edited(app: Arc<App>, msg: Message) {
         }
         return;
     }
-    if !recent {
+    if app.now().timestamp().as_second() - msg.date().as_second() >= EDIT_WINDOW {
         return;
     }
-    let same = {
-        let ran = app.ran.lock().unwrap_or_else(|e| e.into_inner());
-        ran.get(&(msg.peer_id(), msg.id())).is_some_and(|t| t == msg.text())
-    };
+    let key = (msg.peer_id(), msg.id());
+    let same = lock(&app.ran).iter().any(|(k, text)| *k == key && text == msg.text());
     if !same && let Some(call) = find(&app, &msg, true) {
         run(app, msg, true, call).await;
     }
@@ -116,11 +117,11 @@ fn expand(target: &str, args: &str) -> (String, String) {
 async fn run(app: Arc<App>, msg: Message, mine: bool, call: Call) {
     debug!(command = call.name, "running");
     {
-        let mut ran = app.ran.lock().unwrap_or_else(|e| e.into_inner());
-        if ran.len() > 500 {
-            ran.clear();
+        let mut ran = lock(&app.ran);
+        if ran.len() == 200 {
+            ran.pop_front();
         }
-        ran.insert((msg.peer_id(), msg.id()), msg.text().to_string());
+        ran.push_back(((msg.peer_id(), msg.id()), msg.text().to_string()));
     }
     let ticket = app.tasks.start(&call.name, &call.args, msg.peer_id(), msg.id());
     let ctx = Ctx::new(app.clone(), msg, mine, call.args);

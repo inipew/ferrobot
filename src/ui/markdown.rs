@@ -106,7 +106,10 @@ mod tests {
 
     #[test]
     fn only_web_links() {
-        assert_eq!(from_markdown("[a](https://b.c/?x=1&y=2)"), "<a href=\"https://b.c/?x=1&amp;y=2\">a</a>");
+        assert_eq!(
+            from_markdown("[a](https://b.c/?x=1&y=2)"),
+            "<a href=\"https://b.c/?x=1&amp;y=2\">a</a>"
+        );
         assert_eq!(from_markdown("[a](tg://user?id=abc) [b](javascript:x)"), "a b");
     }
 }

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 
-use super::files::protected;
+use super::files::may_save;
 use crate::app::App;
 use crate::assistant::Assistant;
 use crate::botchat::{Item, RESERVED, Share, file_of};
@@ -57,7 +57,10 @@ impl Plugin for BotPm {
 }
 
 fn bot(app: &App) -> Result<Arc<Assistant>> {
-    app.assistant.get().cloned().context("butuh bot asisten: isi bot_token di config.toml, caranya ada di README")
+    app.assistant
+        .get()
+        .cloned()
+        .context("butuh bot asisten: isi bot_token di config.toml, caranya ada di README")
 }
 
 fn panel(app: &App, bot: &Assistant) -> View {
@@ -71,7 +74,8 @@ fn panel(app: &App, bot: &Assistant) -> View {
         .field("Diblokir", count(bot.ns_banned()))
         .hint("Ubah dengan botpm on atau botpm off.");
     let arg = if on { "off" } else { "on" };
-    View::new(text).keys(Keyboard::new().row([Button::toggle("Teruskan pesan", on, "botpm", arg)]).close())
+    View::new(text)
+        .keys(Keyboard::new().row([Button::toggle("Teruskan pesan", on, "botpm", arg)]).close())
 }
 
 async fn switch(app: &App, bot: &Assistant, to: &str) -> Result<()> {
@@ -82,7 +86,8 @@ async fn switch(app: &App, bot: &Assistant, to: &str) -> Result<()> {
     };
     if on && !bot.relays(app) {
         // Otherwise messages from other people would get lost.
-        let hello = View::html("📨 Pesan orang ke bot ini akan muncul di sini. Reply untuk menjawab.");
+        let hello =
+            View::html("📨 Pesan orang ke bot ini akan muncul di sini. Reply untuk menjawab.");
         if let Err(e) = bot.tell_owner(app, &hello).await {
             tracing::warn!("{e:#}");
             bail!("bot belum bisa menulis ke kamu: buka @{} dan tekan Start dulu", bot.username);
@@ -118,9 +123,7 @@ async fn capture(c: &Ctx, bot: &Assistant, text: &str) -> Result<Item> {
         }
         return Ok(Item { html: esc(text), media: None });
     };
-    if protected(&r) && !c.app.is_mine(&r) {
-        bail!("pemilik chat itu melarang menyimpan konten");
-    }
+    may_save(&c.app, &r)?;
     let (html, file) = (html_of(&r), file_of(&r));
     if html.is_empty() && file.is_none() {
         bail!("jenis pesan itu tidak bisa disimpan");
@@ -194,8 +197,8 @@ async fn share(c: &Ctx) -> Result<()> {
         "" => secret()?,
         a => a.to_string(),
     };
-    let valid = code.len() <= 64
-        && code.chars().all(|x| x.is_ascii_alphanumeric() || x == '_' || x == '-');
+    let valid =
+        code.len() <= 64 && code.chars().all(|x| x.is_ascii_alphanumeric() || x == '_' || x == '-');
     if !valid {
         bail!("kode: paling banyak 64 huruf, angka, - atau _");
     }
@@ -229,7 +232,11 @@ async fn shares(c: &Ctx) -> Result<()> {
         let text = s.items.iter().map(|i| plain(&i.html)).find(|t| !t.trim().is_empty());
         let about = truncate(&text.unwrap_or_else(|| "file".into()).replace('\n', " "), 40);
         let (n, opened) = (s.items.len(), s.opened);
-        Some(raw(format!("{} · {n} pesan, dibuka {opened}×\n   {}", link(code, &url(&bot, code)), esc(&about))))
+        Some(raw(format!(
+            "{} · {n} pesan, dibuka {opened}×\n   {}",
+            link(code, &url(&bot, code)),
+            esc(&about)
+        )))
     });
     c.show(Text::new().title("🔗 Link").items(lines)).await
 }

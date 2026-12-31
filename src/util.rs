@@ -1,17 +1,92 @@
+use std::collections::{HashMap, VecDeque};
+use std::hash::Hash;
 use std::io::Write;
 use std::path::Path;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 
 /// Telegram's limit, in UTF-16 code units, for one text message.
 pub const MAX_MESSAGE: usize = 4096;
 
+/// Locks, also after another holder panicked: nothing here is left half-changed by that.
+pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// One lock for each key, so that waiting for one of them does not hold up the others.
+pub struct Turns<K>(Mutex<HashMap<K, Arc<tokio::sync::Mutex<()>>>>);
+
+impl<K> Default for Turns<K> {
+    fn default() -> Self {
+        Self(Mutex::default())
+    }
+}
+
+impl<K: Eq + Hash> Turns<K> {
+    pub async fn wait(&self, key: K) -> tokio::sync::OwnedMutexGuard<()> {
+        let turn = {
+            let mut all = lock(&self.0);
+            if all.len() > 100 {
+                // Those that nobody holds or waits for.
+                all.retain(|_, t| Arc::strong_count(t) > 1);
+            }
+            all.entry(key).or_default().clone()
+        };
+        turn.lock_owned().await
+    }
+}
+
+/// Counts events per key within the last minute.
+pub struct PerMinute<K> {
+    max: usize,
+    hits: Mutex<HashMap<K, VecDeque<Instant>>>,
+}
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum Rate {
+    Fine,
+    /// Over the limit, for the first time.
+    JustOver,
+    Over,
+}
+
+impl<K: Eq + Hash> PerMinute<K> {
+    pub fn new(max: usize) -> Self {
+        Self { max, hits: Mutex::default() }
+    }
+
+    pub fn hit(&self, key: K) -> Rate {
+        let recent = |t: &Instant| t.elapsed() < Duration::from_secs(60);
+        let mut all = lock(&self.hits);
+        if all.len() > 1000 {
+            all.retain(|_, times| times.back().is_some_and(recent));
+        }
+        let times = all.entry(key).or_default();
+        while times.front().is_some_and(|t| !recent(t)) {
+            times.pop_front();
+        }
+        if times.len() > self.max {
+            return Rate::Over;
+        }
+        times.push_back(Instant::now());
+        if times.len() > self.max { Rate::JustOver } else { Rate::Fine }
+    }
+}
+
 pub fn esc(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+    let mut out = String::with_capacity(s.len() + s.len() / 8);
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Replaces `{key}` markers in one pass, so that a value is never itself expanded.
@@ -62,11 +137,8 @@ pub fn parse_duration(s: &str) -> Option<Duration> {
 pub fn fmt_duration(d: Duration) -> String {
     let s = d.as_secs();
     let parts = [(s / 86400, "d"), (s / 3600 % 24, "h"), (s / 60 % 60, "m"), (s % 60, "s")];
-    let out: Vec<_> = parts
-        .iter()
-        .filter(|(n, _)| *n > 0)
-        .map(|(n, u)| format!("{n}{u}"))
-        .collect();
+    let out: Vec<_> =
+        parts.iter().filter(|(n, _)| *n > 0).map(|(n, u)| format!("{n}{u}")).collect();
     if out.is_empty() { "0s".into() } else { out.join(" ") }
 }
 
@@ -139,6 +211,13 @@ mod tests {
     fn templates() {
         let v = [("name", "{count}"), ("count", "3")];
         assert_eq!(fill("{name} {count} {x} {", &v), "{count} 3 {x} {");
+    }
+
+    #[test]
+    fn limits_are_per_key() {
+        let r = PerMinute::new(3);
+        assert!((0..3).all(|_| r.hit("a") == Rate::Fine));
+        assert_eq!((r.hit("a"), r.hit("a"), r.hit("b")), (Rate::JustOver, Rate::Over, Rate::Fine));
     }
 
     #[test]

@@ -1,8 +1,6 @@
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
+use std::sync::Arc;
 use tracing::warn;
 
 use super::files::Part;
@@ -10,6 +8,7 @@ use crate::app::{App, Control};
 use crate::ctx::Ctx;
 use crate::github::{Asset, Release, download, executable};
 use crate::plugin::{ActionFn, Answer, Command, Plugin, Press};
+use crate::tasks::Single;
 use crate::ui::{Button, Keyboard, Text, View, link, raw};
 use crate::update::{self, VERSION, parse};
 use crate::util::{esc, fmt_bytes};
@@ -22,7 +21,7 @@ const DAY: i64 = 86400;
 /// Installs new versions from GitHub, see `update` for how it goes back.
 #[derive(Default)]
 pub struct Updates {
-    busy: Arc<AtomicBool>,
+    job: Single,
 }
 
 #[async_trait]
@@ -46,17 +45,13 @@ impl Plugin for Updates {
     async fn on_tick(&self, app: &Arc<App>) -> Result<()> {
         let now = app.now().timestamp().as_second();
         let due = app.store.get::<i64>(NS, "next").is_some_and(|t| now >= t);
-        if !due || self.busy.swap(true, Ordering::SeqCst) {
-            return Ok(());
+        if due {
+            let app = app.clone();
+            self.job.start("cek update", async move {
+                app.store.set(NS, "next", &(now + DAY))?;
+                tell(&app).await
+            });
         }
-        app.store.set(NS, "next", &(now + DAY))?;
-        let (app, busy) = (app.clone(), self.busy.clone());
-        tokio::spawn(async move {
-            if let Err(e) = tell(&app).await {
-                warn!("cek update: {e:#}");
-            }
-            busy.store(false, Ordering::SeqCst);
-        });
         Ok(())
     }
 }
@@ -161,7 +156,8 @@ async fn press(p: &Press) -> Result<Answer> {
     }
     // Telegram waits only a few seconds for the answer to a press.
     let app = p.app.clone();
-    let text = format!("⬇️ Memasang {}. Bot mulai ulang sendiri, dan hasilnya dikabarkan.", r.version);
+    let text =
+        format!("⬇️ Memasang {}. Bot mulai ulang sendiri, dan hasilnya dikabarkan.", r.version);
     tokio::spawn(async move {
         let done = match install(&app, &r, None).await {
             Ok(()) => restart(&app, None).await,
@@ -221,7 +217,11 @@ pub fn outcome(app: &App) -> Result<Option<String>> {
         }
         Some(why) => {
             app.store.set(NS, "failed", &t.to)?;
-            format!("⚠️ Versi {} gagal menyala, jadi kembali ke {VERSION}.\nSebab: {}", t.to, esc(why))
+            format!(
+                "⚠️ Versi {} gagal menyala, jadi kembali ke {VERSION}.\nSebab: {}",
+                t.to,
+                esc(why)
+            )
         }
     }))
 }

@@ -1,17 +1,17 @@
 use std::io::Cursor;
-use std::process::Stdio;
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Result, bail};
 use image::imageops::FilterType;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command as Process;
 
+use super::files::Scratch;
 use super::pictures::picture;
 use crate::cmd;
 use crate::ctx::Ctx;
 use crate::imaging;
 use crate::plugin::{Command, Plugin};
+use crate::process;
 use crate::util::esc;
 
 const MAX_RUN: Duration = Duration::from_secs(120);
@@ -36,13 +36,6 @@ impl Plugin for Ocr {
     }
 }
 
-fn missing(e: std::io::Error) -> anyhow::Error {
-    match e.kind() {
-        std::io::ErrorKind::NotFound => anyhow!("tesseract belum terpasang di mesin bot, coba deps pasang"),
-        _ => e.into(),
-    }
-}
-
 /// Which of the installed languages to use for what the user wrote.
 fn choose(wanted: &str, installed: &[&str]) -> Result<String> {
     let list = if wanted.is_empty() { "ind+eng" } else { wanted };
@@ -58,7 +51,11 @@ fn choose(wanted: &str, installed: &[&str]) -> Result<String> {
     // Compared with the list, so nothing else ever reaches the command line.
     let (have, lack): (Vec<_>, Vec<_>) = codes.partition(|c| installed.contains(c));
     if have.is_empty() || (!wanted.is_empty() && !lack.is_empty()) {
-        bail!("data bahasa {} belum terpasang. Yang ada: {}", lack.join(", "), installed.join(", "));
+        bail!(
+            "data bahasa {} belum terpasang. Yang ada: {}",
+            lack.join(", "),
+            installed.join(", ")
+        );
     }
     Ok(have.join("+"))
 }
@@ -78,36 +75,24 @@ fn prepare(bytes: &[u8]) -> Result<Vec<u8>> {
 
 async fn ocr(c: &Ctx) -> Result<()> {
     let r = c.need_reply().await?;
-    let list = Process::new("tesseract").arg("--list-langs").output().await.map_err(missing)?;
+    let list = process::run(Process::new("tesseract").arg("--list-langs"), MAX_RUN).await?;
     let list = String::from_utf8_lossy(&list.stdout).into_owned();
     // The first line is a heading; `osd` is not a language.
-    let installed: Vec<_> = list.lines().skip(1).map(str::trim).filter(|l| !l.is_empty() && *l != "osd").collect();
+    let installed: Vec<_> =
+        list.lines().skip(1).map(str::trim).filter(|l| !l.is_empty() && *l != "osd").collect();
     let languages = choose(&c.args.to_lowercase(), &installed)?;
 
     c.say("🔎 Membaca teks…").await?;
     let (bytes, _) = picture(c, &r).await?;
     let png = tokio::task::spawn_blocking(move || prepare(&bytes)).await??;
-    let mut child = Process::new("tesseract")
-        .args(["stdin", "stdout", "-l", &languages])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(missing)?;
-    let mut input = child.stdin.take().context("stdin")?;
-    let work = async {
-        // Both at once. A write error only means that it stopped early; its output tells why.
-        let write = async move {
-            let _ = input.write_all(&png).await;
-            drop(input);
-        };
-        tokio::join!(write, child.wait_with_output()).1
-    };
-    let out = tokio::time::timeout(MAX_RUN, work).await.context("tesseract terlalu lama")??;
+    let dir = Scratch::new(c)?;
+    let input = dir.0.join("input.png");
+    tokio::fs::write(&input, png).await?;
+    let mut p = Process::new("tesseract");
+    p.arg(&input).args(["stdout", "-l", &languages]);
+    let out = process::run(&mut p, MAX_RUN).await?;
     if !out.status.success() {
-        let errors = String::from_utf8_lossy(&out.stderr);
-        bail!("tesseract: {}", errors.lines().last().unwrap_or("gagal"));
+        bail!("tesseract: {}", process::last_line(&out.stderr));
     }
     let text = String::from_utf8_lossy(&out.stdout);
     let text = text.trim_matches(|x: char| x.is_whitespace() || x == '\u{c}');

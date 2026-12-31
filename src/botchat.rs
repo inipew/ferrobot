@@ -23,7 +23,7 @@ use crate::ctx::{html_of, mention};
 use crate::dispatch::explain;
 use crate::plugins::content::Content;
 use crate::ui::{Button, Keyboard, Text, View, code, plain, raw, truncate};
-use crate::util::esc;
+use crate::util::{PerMinute, Rate, esc, lock};
 
 /// Forwarded messages that can still be answered.
 const REMEMBER: usize = 1000;
@@ -56,12 +56,11 @@ struct Link {
     there: i32,
 }
 
-#[derive(Default)]
 pub struct State {
     /// Copies of files on their way to the bot, by the ID of the file. That one is the same for
     /// every account, unlike the ID of the message.
     saving: Mutex<HashMap<i64, oneshot::Sender<i32>>>,
-    recent: Mutex<HashMap<PeerId, VecDeque<Instant>>>,
+    recent: PerMinute<PeerId>,
     last: Mutex<Option<(PeerId, Instant)>>,
     /// Keeps introductions and messages in order.
     passing: tokio::sync::Mutex<()>,
@@ -89,27 +88,20 @@ fn parse(text: &str) -> Option<(String, &str)> {
     (!name.is_empty()).then(|| (name.to_lowercase(), args.trim()))
 }
 
-impl State {
-    /// `Some(true)` the first time someone is over the limit, `Some(false)` after that.
-    fn too_fast(&self, who: PeerId) -> Option<bool> {
-        let minute = Duration::from_secs(60);
-        let mut all = self.recent.lock().unwrap_or_else(|e| e.into_inner());
-        if all.len() > 2000 {
-            all.retain(|_, q| q.back().is_some_and(|t| t.elapsed() < minute));
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            saving: Mutex::default(),
+            recent: PerMinute::new(PER_MINUTE),
+            last: Mutex::default(),
+            passing: Default::default(),
         }
-        let q = all.entry(who).or_default();
-        while q.front().is_some_and(|t| t.elapsed() >= minute) {
-            q.pop_front();
-        }
-        if q.len() > PER_MINUTE {
-            return Some(false);
-        }
-        q.push_back(Instant::now());
-        (q.len() > PER_MINUTE).then_some(true)
     }
+}
 
+impl State {
     fn must_introduce(&self, who: PeerId) -> bool {
-        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        let mut last = lock(&self.last);
         let known = last.is_some_and(|(id, at)| id == who && at.elapsed() < INTRODUCE);
         *last = Some((who, Instant::now()));
         !known
@@ -140,8 +132,8 @@ impl Assistant {
     pub async fn save_file(&self, app: &App, media: &Media) -> Result<i32> {
         let id = file_id(media).context("jenis media itu tidak bisa disimpan")?;
         let (tx, rx) = oneshot::channel();
-        let lock = || self.state.saving.lock().unwrap_or_else(|e| e.into_inner());
-        if lock().insert(id, tx).is_some() {
+        let saving = || lock(&self.state.saving);
+        if saving().insert(id, tx).is_some() {
             bail!("file itu sedang disimpan");
         }
         let note = guard("📎 Salinan untuk bot, jangan dihapus", app.config.prefix);
@@ -151,11 +143,11 @@ impl Assistant {
             Err(e) => Err(e),
         };
         if let Err(e) = sent {
-            lock().remove(&id);
+            saving().remove(&id);
             return Err(e);
         }
         let got = tokio::time::timeout(Duration::from_secs(20), rx).await;
-        lock().remove(&id);
+        saving().remove(&id);
         got.ok().and_then(Result::ok).context("bot asisten tidak menerima salinan filenya")
     }
 
@@ -219,11 +211,13 @@ impl Assistant {
         if app.store.has(&self.ns_banned(), &from.to_string()) {
             return Ok(());
         }
-        if let Some(first) = self.state.too_fast(from) {
-            if first {
-                self.say(app, from, "⏳ Terlalu cepat. Tunggu sebentar, lalu kirim lagi.").await?;
+        match self.state.recent.hit(from) {
+            Rate::Fine => {}
+            Rate::JustOver => {
+                let text = "⏳ Terlalu cepat. Tunggu sebentar, lalu kirim lagi.";
+                return self.say(app, from, text).await;
             }
-            return Ok(());
+            Rate::Over => return Ok(()),
         }
         if let Some((name, args)) = parse(m.text()) {
             if name == "start" && !args.is_empty() {
@@ -235,7 +229,10 @@ impl Assistant {
             if name == "start" {
                 // Without anything to offer the bot stays silent.
                 return match self.relays(app) {
-                    true => self.say(app, from, "👋 Halo! Tulis pesanmu di sini, nanti diteruskan.").await,
+                    true => {
+                        self.say(app, from, "👋 Halo! Tulis pesanmu di sini, nanti diteruskan.")
+                            .await
+                    }
                     false => Ok(()),
                 };
             }
@@ -286,7 +283,7 @@ impl Assistant {
 
     async fn owner_wrote(&self, app: &Arc<App>, m: &Message) -> Result<()> {
         if let Some(id) = m.media().as_ref().and_then(file_id) {
-            let waiting = self.state.saving.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+            let waiting = lock(&self.state.saving).remove(&id);
             if let Some(tx) = waiting {
                 let _ = tx.send(m.id());
                 return Ok(());
@@ -295,7 +292,9 @@ impl Assistant {
         let origin = self.origin(app, m);
         if let Some((name, args)) = parse(m.text()) {
             match (name.as_str(), args) {
-                ("start", "") => return self.tell_owner(app, &crate::plugins::core::menu(app)).await,
+                ("start", "") => {
+                    return self.tell_owner(app, &crate::plugins::core::menu(app)).await;
+                }
                 ("start", code) => return self.open(app, app.me.id, code).await,
                 ("ban" | "unban" | "info", _) => {
                     let who = match (&origin, args.parse()) {
@@ -337,7 +336,9 @@ impl Assistant {
         let id = media.map(|_| m.id());
         let sent = self.deliver(app, to.user, Some(to.there), &View::html(html), id).await;
         sent.map_err(|e| match e.downcast_ref::<grammers_client::InvocationError>() {
-            Some(x) if x.is("USER_IS_BLOCKED") => anyhow!("tidak terkirim: orang itu memblokir bot"),
+            Some(x) if x.is("USER_IS_BLOCKED") => {
+                anyhow!("tidak terkirim: orang itu memblokir bot")
+            }
             _ => anyhow!("tidak terkirim: {}", explain(&e)),
         })
     }
@@ -432,10 +433,8 @@ mod tests {
     }
 
     #[test]
-    fn limits_are_per_person() {
+    fn people_are_introduced() {
         let (s, a, b) = (State::default(), PeerId::user(1).unwrap(), PeerId::user(2).unwrap());
-        assert!((0..PER_MINUTE).all(|_| s.too_fast(a).is_none()));
-        assert_eq!((s.too_fast(a), s.too_fast(a), s.too_fast(b)), (Some(true), Some(false), None));
         assert!(s.must_introduce(a) && !s.must_introduce(a) && s.must_introduce(b));
     }
 }

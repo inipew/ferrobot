@@ -126,7 +126,13 @@ impl Plugin for Profile {
                 "Nama belakang otomatis, diperbarui tiap 10 menit. Isian: {jam} {tanggal} {hari}; beberapa variasi dipisah %%%",
                 autoname
             ),
-            cmd!(Owner, ["autobio"], "[teks|off]", "Bio otomatis, isian sama seperti autoname", autobio),
+            cmd!(
+                Owner,
+                ["autobio"],
+                "[teks|off]",
+                "Bio otomatis, isian sama seperti autoname",
+                autobio
+            ),
         ]
     }
 
@@ -157,7 +163,10 @@ async fn set(c: &Ctx, field: Field, label: &str) -> Result<()> {
                 .title(format!("{label} otomatis"))
                 .field("Pola", a.template)
                 .field("Sekarang", a.last)
-                .field("Aslinya", if a.original.is_empty() { "(kosong)".into() } else { a.original });
+                .field(
+                    "Aslinya",
+                    if a.original.is_empty() { "(kosong)".into() } else { a.original },
+                );
             c.show(text).await
         }
         ("off", None) => bail!("{label} otomatis memang tidak aktif"),

@@ -3,7 +3,9 @@
 use std::io::Cursor;
 
 use crate::app::MARK;
-use crate::testserver::{GROUP, LOG, ME, Server, document, in_group, message, replying, sticker_attribute};
+use crate::testserver::{
+    GROUP, LOG, ME, Server, document, in_group, message, replying, sticker_attribute,
+};
 
 const BUDI: i64 = 200;
 const SARI: i64 = 300;
@@ -95,6 +97,15 @@ async fn pmpermit_warns_then_blocks_strangers() {
     assert_eq!(s.world.lock().unwrap().blocked, [BUDI]);
     assert_eq!(s.sent_to(BUDI).len(), 3);
     assert!(s.sent_to(LOG)[0].contains("unblock 200"));
+}
+
+#[tokio::test]
+async fn the_invisible_mark_is_no_way_around_pmpermit() {
+    let s = start().await;
+    command(&s, 1, ".pmpermit on").await;
+    s.short(10, BUDI, false, &format!("{MARK}halo"));
+    s.until("notice", |w| w.sent.len() == 1).await;
+    assert!(s.sent_to(BUDI)[0].contains("Halo Budi"));
 }
 
 #[tokio::test]
@@ -312,7 +323,8 @@ async fn backup_and_restore() {
     m.media = doc();
     s.full(m);
     s.full(replying(message(5, BUDI, true, ".restore"), 4));
-    s.until("refusal", |w| w.edits.last().is_some_and(|e| e.contains("kiriman kamu sendiri"))).await;
+    s.until("refusal", |w| w.edits.last().is_some_and(|e| e.contains("kiriman kamu sendiri")))
+        .await;
     assert!(!s.app.store.has("notes", "hai"));
 
     let mut m = message(6, ME, false, "");
@@ -326,8 +338,11 @@ async fn backup_and_restore() {
 #[tokio::test]
 async fn group_moderation() {
     let s = start().await;
-    let last = |t: &'static str| move |w: &crate::testserver::World| {
-        w.edits.last().is_some_and(|e| e.contains(t)) || w.sent.last().is_some_and(|(_, e)| e.contains(t))
+    let last = |t: &'static str| {
+        move |w: &crate::testserver::World| {
+            w.edits.last().is_some_and(|e| e.contains(t))
+                || w.sent.last().is_some_and(|(_, e)| e.contains(t))
+        }
     };
     s.full(in_group(1, BUDI, "spam"));
     s.full(in_group(2, ME, ".warnset limit 2"));
@@ -346,12 +361,15 @@ async fn group_moderation() {
     {
         let w = s.world.lock().unwrap();
         assert_eq!(w.banned.len(), 1);
-        assert!(w.banned[0].0 == BUDI && w.banned[0].1.send_messages && !w.banned[0].1.view_messages);
+        assert!(
+            w.banned[0].0 == BUDI && w.banned[0].1.send_messages && !w.banned[0].1.view_messages
+        );
     }
 
     s.full(replying(in_group(6, ME, ".dban 1d spam"), 1));
     s.until("dban", |w| w.deleted == [1]).await;
-    s.until("ban", |w| w.banned.last().is_some_and(|b| b.1.view_messages && b.1.until_date > 0)).await;
+    s.until("ban", |w| w.banned.last().is_some_and(|b| b.1.view_messages && b.1.until_date > 0))
+        .await;
 
     s.full(in_group(7, ME, ".lock sticker"));
     s.until("lock", last("🔒 sticker")).await;
@@ -477,7 +495,11 @@ async fn menus_work_with_the_helper_bot() {
     s.until("next page", |w| w.changed.len() == 2).await;
     {
         let w = s.world.lock().unwrap();
-        assert!(w.changed[0].0.contains(".ban") && w.changed[0].1[0].len() == 3, "{:?}", w.changed[0]);
+        assert!(
+            w.changed[0].0.contains(".ban") && w.changed[0].1[0].len() == 3,
+            "{:?}",
+            w.changed[0]
+        );
         assert_ne!(w.changed[0].0, w.changed[1].0);
     }
 
@@ -488,7 +510,10 @@ async fn menus_work_with_the_helper_bot() {
     s.press(ME, "nggak:ada");
     s.until("unknown", |w| w.toasts.len() == 2).await;
     s.press(ME, "x:");
-    s.until("closed", |w| w.changed.last().is_some_and(|c| c.0.contains("Ditutup") && c.1.is_empty())).await;
+    s.until("closed", |w| {
+        w.changed.last().is_some_and(|c| c.0.contains("Ditutup") && c.1.is_empty())
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -503,7 +528,8 @@ async fn panels_change_settings() {
     let t = s.world.lock().unwrap().changed[1].0.clone();
     assert!(t.contains("✅ PM permit aktif") && t.contains("Batas pesan: 6"), "{t}");
     s.press(ME, "afk:jeda 60");
-    s.until("afk panel", |w| w.changed.last().is_some_and(|c| c.0.contains("Jeda per orang: 1m"))).await;
+    s.until("afk panel", |w| w.changed.last().is_some_and(|c| c.0.contains("Jeda per orang: 1m")))
+        .await;
 }
 
 #[tokio::test]
@@ -601,11 +627,19 @@ async fn greetings_and_service_messages() {
     assert!(s.sent_to(GROUP)[0].contains("Selamat datang Pew di Grup Uji"));
     in_group_command(&s, 2, ".cleanservice on").await;
 
-    s.service(10, SARI, MessageAction::ChatAddUser(MessageActionChatAddUser { users: vec![BUDI, BOT] }));
+    s.service(
+        10,
+        SARI,
+        MessageAction::ChatAddUser(MessageActionChatAddUser { users: vec![BUDI, BOT] }),
+    );
     s.until("greeting", |w| w.sent.len() == 2 && w.deleted == [10]).await;
     assert!(s.sent_to(GROUP)[1].contains("Selamat datang Budi"));
     // No goodbye is set, but the message still goes.
-    s.service(11, BUDI, MessageAction::ChatDeleteUser(MessageActionChatDeleteUser { user_id: BUDI }));
+    s.service(
+        11,
+        BUDI,
+        MessageAction::ChatDeleteUser(MessageActionChatDeleteUser { user_id: BUDI }),
+    );
     s.until("cleaned", |w| w.deleted == [10, 11]).await;
 
     // A raid.
@@ -712,10 +746,7 @@ fn secs() -> i64 {
 
 /// Moves the time of a stored entry, as if it had been waiting that long.
 fn set_time(s: &Server, ns: &str, id: &str, at: i64) {
-    s.app
-        .store
-        .update(ns, id, |v: &mut serde_json::Value| v["at"] = at.into())
-        .unwrap();
+    s.app.store.update(ns, id, |v: &mut serde_json::Value| v["at"] = at.into()).unwrap();
 }
 
 #[tokio::test]
@@ -838,13 +869,15 @@ async fn snips_expand_and_never_run() {
     let s = start().await;
     command(&s, 1, ".snip rek 123-456").await;
     s.short(2, BUDI, true, "transfer ke $rek ya");
-    s.until("expanded", |w| w.edits.iter().any(|e| e == &format!("{MARK}transfer ke 123-456 ya"))).await;
+    s.until("expanded", |w| w.edits.iter().any(|e| e == &format!("{MARK}transfer ke 123-456 ya")))
+        .await;
     s.short(3, BUDI, false, "$rek");
     s.settle().await;
     assert_eq!(edits(&s), 2);
     command(&s, 4, ".snip jahat .shutdown").await;
     s.short(5, BUDI, true, "$jahat");
-    s.until("guarded", |w| w.edits.last().is_some_and(|e| e.starts_with(MARK) && e.contains("› "))).await;
+    s.until("guarded", |w| w.edits.last().is_some_and(|e| e.starts_with(MARK) && e.contains("› ")))
+        .await;
 }
 
 #[tokio::test]
@@ -891,7 +924,14 @@ async fn mention_cards_lead_to_the_message() {
     s.until("card", |w| w.shown.len() == 1).await;
     let (to, text, keys) = s.world.lock().unwrap().shown[0].clone();
     assert_eq!(to, LOG);
-    for part in ["Pesanmu dibalas", "Dari: Budi (@budi)", "ID: 200", "Grup: Grup Uji", "besok rapat jam 9", "oke siap"] {
+    for part in [
+        "Pesanmu dibalas",
+        "Dari: Budi (@budi)",
+        "ID: 200",
+        "Grup: Grup Uji",
+        "besok rapat jam 9",
+        "oke siap",
+    ] {
         assert!(text.contains(part), "{part}: {text}");
     }
     assert_eq!(keys[0][0].1, "https://t.me/c/7000/11");
@@ -919,7 +959,11 @@ async fn quotes_become_stickers() {
         let w = s.world.lock().unwrap();
         let x = &w.media[0];
         assert_eq!(x.mime, "image/webp");
-        assert!(x.attributes.iter().any(|a| matches!(a, grammers_client::tl::enums::DocumentAttribute::Sticker(_))));
+        assert!(
+            x.attributes
+                .iter()
+                .any(|a| matches!(a, grammers_client::tl::enums::DocumentAttribute::Sticker(_)))
+        );
         let img = image::load_from_memory(&x.bytes).unwrap();
         assert_eq!(img.width().max(img.height()), 512);
     }
@@ -955,7 +999,10 @@ async fn whole_packs_are_copied() {
     let s = start().await;
     s.world.lock().unwrap().foreign_pack = 53;
     let mut m = message(20, ME, false, "");
-    let grammers_client::tl::enums::DocumentAttribute::Sticker(mut a) = sticker_attribute("😺") else { panic!() };
+    let grammers_client::tl::enums::DocumentAttribute::Sticker(mut a) = sticker_attribute("😺")
+    else {
+        panic!()
+    };
     a.stickerset = grammers_client::tl::types::InputStickerSetId { id: 1, access_hash: 1 }.into();
     m.media = Some(document(1, "image/webp", 10, vec![a.into()]));
     s.full(m);
@@ -973,7 +1020,18 @@ fn clip() -> Option<Vec<u8>> {
     let path = d.path().join("a.mp4");
     let ok = std::process::Command::new("ffmpeg")
         .args(["-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=25:d=4"])
-        .args(["-f", "lavfi", "-i", "sine=d=4", "-vf", "scale=641:361", "-pix_fmt", "yuv444p", "-c:a", "aac"])
+        .args([
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=d=4",
+            "-vf",
+            "scale=641:361",
+            "-pix_fmt",
+            "yuv444p",
+            "-c:a",
+            "aac",
+        ])
         .arg(&path)
         .status()
         .ok()?;
@@ -1002,7 +1060,9 @@ async fn clips_are_cut_and_converted() {
             })
             .unwrap()
     };
-    for (n, text) in [".trim 0:01 0:03", ".bulat", ".gif", ".audio", ".voice", ".frame 0:02"].iter().enumerate() {
+    for (n, text) in
+        [".trim 0:01 0:03", ".bulat", ".gif", ".audio", ".voice", ".frame 0:02"].iter().enumerate()
+    {
         s.full(replying(message(30 + n as i32, ME, false, text), 20));
         s.until_slow(text, |w| w.media.len() == n + 1).await;
     }
@@ -1010,18 +1070,29 @@ async fn clips_are_cut_and_converted() {
         let w = s.world.lock().unwrap();
         // Odd sizes become even, which the codec needs.
         let (d, width, height, round) = video(&w, 0);
-        assert!((d - 2.0).abs() < 0.2 && (width, height) == (640, 360) && !round, "{d} {width}x{height}");
+        assert!(
+            (d - 2.0).abs() < 0.2 && (width, height) == (640, 360) && !round,
+            "{d} {width}x{height}"
+        );
         assert!(w.media[0].thumb.as_ref().unwrap().starts_with(&[0xff, 0xd8]));
         let (_, width, height, round) = video(&w, 1);
         assert!((width, height) == (384, 384) && round);
         assert_eq!(video(&w, 2).1, 480);
         assert_eq!(w.media[3].mime, "audio/mpeg");
         assert!(w.media[4].bytes.starts_with(b"OggS"));
-        assert!(w.media[4].attributes.iter().any(|a| matches!(a, A::Audio(x) if x.voice && x.duration == 4)));
+        assert!(
+            w.media[4]
+                .attributes
+                .iter()
+                .any(|a| matches!(a, A::Audio(x) if x.voice && x.duration == 4))
+        );
         assert!(w.media[5].photo && w.media[5].bytes.starts_with(b"\x89PNG"));
     }
     s.full(replying(message(40, ME, false, ".mediainfo"), 20));
-    s.until("info", |w| w.edits.last().is_some_and(|e| e.contains("Resolusi: 641×361") && e.contains("aac"))).await;
+    s.until("info", |w| {
+        w.edits.last().is_some_and(|e| e.contains("Resolusi: 641×361") && e.contains("aac"))
+    })
+    .await;
     s.full(replying(message(41, ME, false, ".trim 0:10 0:20"), 20));
     s.until("too late", |w| w.edits.last().is_some_and(|e| e.contains("hanya 4s"))).await;
     // Nothing is left behind.
@@ -1036,7 +1107,9 @@ async fn clips_are_cut_and_converted() {
 
 /// Serves fixed answers over HTTP and records the requests. The key is the start of the path,
 /// which begins with the original host; see `Web::reroute`.
-pub async fn http(answers: Vec<(&'static str, u16, Vec<u8>)>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+pub async fn http(
+    answers: Vec<(&'static str, u16, Vec<u8>)>,
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap().to_string();
@@ -1059,7 +1132,9 @@ pub async fn http(answers: Vec<(&'static str, u16, Vec<u8>)>) -> (String, std::s
                     }
                 };
                 let text = String::from_utf8_lossy(&buf[..head]).to_lowercase();
-                let length = text.lines().find_map(|l| l.strip_prefix("content-length: ")?.trim().parse().ok());
+                let length = text
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length: ")?.trim().parse().ok());
                 while buf.len() < head + length.unwrap_or(0) {
                     let n = sock.read(&mut chunk).await.unwrap();
                     buf.extend_from_slice(&chunk[..n]);
@@ -1113,7 +1188,10 @@ async fn weather_wiki_currency_and_paste() {
     *s.app.web.reroute.lock().unwrap() = Some(address);
 
     let t = last_edit(&s, 1, ".cuaca bandung & kota", "Bandung").await;
-    assert!(t.contains("Bandung, Jawa Barat, Indonesia") && t.contains("🌧 Hujan") && t.contains("24°C"), "{t}");
+    assert!(
+        t.contains("Bandung, Jawa Barat, Indonesia") && t.contains("🌧 Hujan") && t.contains("24°C"),
+        "{t}"
+    );
     assert!(t.contains("jumat: ☀️ Cerah 19–28°C, hujan 10%"), "{t}");
     assert!(log.lock().unwrap()[0].contains("name=bandung+%26+kota"));
     let t = last_edit(&s, 2, ".wiki en rust", "Rust is a <language>.").await;
@@ -1141,14 +1219,25 @@ async fn web_downloads() {
 #[tokio::test]
 async fn questions_go_to_the_model() {
     let s = start().await;
-    let answer = serde_json::json!({"choices": [{"message": {"content": "**Empat**, yaitu `2+2`"}}]});
-    let (address, log) = http(vec![("ai.contoh/v1/chat/completions", 200, serde_json::to_vec(&answer).unwrap())]).await;
+    let answer =
+        serde_json::json!({"choices": [{"message": {"content": "**Empat**, yaitu `2+2`"}}]});
+    let (address, log) =
+        http(vec![("ai.contoh/v1/chat/completions", 200, serde_json::to_vec(&answer).unwrap())])
+            .await;
     *s.app.web.reroute.lock().unwrap() = Some(address);
     s.full(message(1, ME, false, "dua tambah dua"));
     s.full(replying(message(2, ME, false, ".ai berapa?"), 1));
-    s.until("answer", |w| w.edits.last().is_some_and(|e| e.contains("❓ berapa?\n\n🤖 Empat, yaitu 2+2"))).await;
+    s.until("answer", |w| {
+        w.edits.last().is_some_and(|e| e.contains("❓ berapa?\n\n🤖 Empat, yaitu 2+2"))
+    })
+    .await;
     let r = log.lock().unwrap()[0].clone();
-    assert!(r.contains("authorization: Bearer kunci") && r.contains("dua tambah dua") && r.contains("\"model\":\"m\""), "{r}");
+    assert!(
+        r.contains("authorization: Bearer kunci")
+            && r.contains("dua tambah dua")
+            && r.contains("\"model\":\"m\""),
+        "{r}"
+    );
 }
 
 #[tokio::test]
@@ -1158,7 +1247,8 @@ async fn feeds_post_new_entries_once() {
         let items: String = (1..=n).rev()
             .map(|i| format!("<item><title>Artikel {i}</title><link>https://a.b/{i}</link><guid>{i}</guid></item>"))
             .collect();
-        format!("<rss version=\"2.0\"><channel><title>Kabar</title>{items}</channel></rss>").into_bytes()
+        format!("<rss version=\"2.0\"><channel><title>Kabar</title>{items}</channel></rss>")
+            .into_bytes()
     };
     let (address, _) = http(vec![("a.b/feed", 200, feed(2))]).await;
     *s.app.web.reroute.lock().unwrap() = Some(address);
@@ -1167,7 +1257,9 @@ async fn feeds_post_new_entries_once() {
 
     let (address, _) = http(vec![("a.b/feed", 200, feed(12))]).await;
     *s.app.web.reroute.lock().unwrap() = Some(address);
-    let due = |s: &Server| s.app.store.update("rss", "1", |v: &mut serde_json::Value| v["next"] = 0.into()).unwrap();
+    let due = |s: &Server| {
+        s.app.store.update("rss", "1", |v: &mut serde_json::Value| v["next"] = 0.into()).unwrap()
+    };
     due(&s);
     crate::dispatch::tick(&s.app).await;
     s.until("posts", |w| w.sent.len() == 5).await;
@@ -1192,13 +1284,17 @@ async fn ytdlp_downloads_video_and_sound() {
     let s = start().await;
     let (address, log) = http(vec![("klip.mp4", 200, file)]).await;
     // A cookies.txt with a login for our server.
-    let jar = "# Netscape HTTP Cookie File\r\n127.0.0.1\tFALSE\t/\tFALSE\t2000000000\tsid\trahasia\r\n";
+    let jar =
+        "# Netscape HTTP Cookie File\r\n127.0.0.1\tFALSE\t/\tFALSE\t2000000000\tsid\trahasia\r\n";
     s.world.lock().unwrap().file = jar.as_bytes().to_vec();
     let mut m = message(10, ME, false, "");
     m.media = Some(document(1, "text/plain", jar.len(), vec![]));
     s.full(m);
     s.full(replying(message(11, ME, false, ".ytcookies"), 10));
-    s.until("only known sites", |w| w.edits.last().is_some_and(|e| e.contains("tidak ada cookie YouTube"))).await;
+    s.until("only known sites", |w| {
+        w.edits.last().is_some_and(|e| e.contains("tidak ada cookie YouTube"))
+    })
+    .await;
     s.full(replying(message(12, ME, false, ".ytcookies semua"), 10));
     s.until("stored", |w| w.edits.last().is_some_and(|e| e.contains("127.0.0.1 (1)"))).await;
     assert!(s.world.lock().unwrap().deleted.contains(&10));
@@ -1214,7 +1310,12 @@ async fn ytdlp_downloads_video_and_sound() {
         assert!(w.media[0].attributes.iter().any(|a| matches!(a, A::Video(v) if v.w == 641)));
         assert!(w.media[0].thumb.is_some());
         assert_eq!(w.media[1].mime, "audio/mpeg");
-        assert!(w.media[1].attributes.iter().any(|a| matches!(a, A::Audio(x) if x.title.as_deref() == Some("klip"))));
+        assert!(
+            w.media[1]
+                .attributes
+                .iter()
+                .any(|a| matches!(a, A::Audio(x) if x.title.as_deref() == Some("klip")))
+        );
         assert!(w.sent[0].1.contains("klip"));
     }
     last_edit(&s, 3, &format!(".yt http://{address}/hilang.mp4"), "404").await;
@@ -1271,7 +1372,10 @@ async fn helper_bot_passes_messages_both_ways() {
     {
         let w = s.world.lock().unwrap();
         let a = &w.bot_sent[0];
-        assert_eq!((a.to, a.text.as_str(), a.reply_to), (BUDI, &*format!("{MARK}ada, 1 < 2"), Some(50)));
+        assert_eq!(
+            (a.to, a.text.as_str(), a.reply_to),
+            (BUDI, &*format!("{MARK}ada, 1 < 2"), Some(50))
+        );
         assert_eq!((w.bot_sent[1].file, w.bot_sent[1].to), (Some(77), BUDI));
     }
 
@@ -1356,7 +1460,10 @@ async fn files_are_shared_by_link() {
     m.media = Some(document(42, "x/y", 1, vec![]));
     s.full(m);
     s.full(replying(message(2, ME, false, ".share"), 1));
-    s.until("link", |w| w.edits.last().is_some_and(|e| e.contains("https://t.me/asisten_bot?start="))).await;
+    s.until("link", |w| {
+        w.edits.last().is_some_and(|e| e.contains("https://t.me/asisten_bot?start="))
+    })
+    .await;
     let edit = s.world.lock().unwrap().edits.last().unwrap().clone();
     let code = edit.rsplit("start=").next().unwrap().trim().to_string();
     assert_eq!(code.len(), 24);
@@ -1370,7 +1477,10 @@ async fn files_are_shared_by_link() {
         let w = s.world.lock().unwrap();
         assert_eq!((w.bot_sent[0].to, w.bot_sent[0].file), (BUDI, Some(42)));
         assert_eq!(w.bot_sent[0].text, format!("{MARK}a < b"));
-        assert_eq!((w.bot_sent[1].text.as_str(), w.bot_sent[1].file), (&*format!("{MARK}kedua"), None));
+        assert_eq!(
+            (w.bot_sent[1].text.as_str(), w.bot_sent[1].file),
+            (&*format!("{MARK}kedua"), None)
+        );
     }
     s.settle().await;
     assert!(command(&s, 5, ".shares").await.contains("2 pesan, dibuka 1×"));
@@ -1459,7 +1569,10 @@ async fn text_is_read_from_pictures() {
     s.until_slow("text", |w| w.edits.last().is_some_and(|e| e.contains("Total 125.000"))).await;
     assert!(s.world.lock().unwrap().edits.last().unwrap().contains("Terima kasih"));
     s.full(replying(message(3, ME, false, ".ocr xyz"), 1));
-    s.until("unknown language", |w| w.edits.last().is_some_and(|e| e.contains("xyz belum terpasang"))).await;
+    s.until("unknown language", |w| {
+        w.edits.last().is_some_and(|e| e.contains("xyz belum terpasang"))
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -1469,7 +1582,10 @@ async fn backups_are_made_regularly() {
     assert!(t.contains("tiap hari 03:00") && t.contains("belum pernah"), "{t}");
     assert!(command(&s, 2, ".backup auto tiap 10m").await.contains("tiap 1h"));
     let run = async |s: &Server| {
-        s.app.store.update("backup", "auto", |v: &mut serde_json::Value| v["at"] = 0.into()).unwrap();
+        s.app
+            .store
+            .update("backup", "auto", |v: &mut serde_json::Value| v["at"] = 0.into())
+            .unwrap();
         crate::dispatch::tick(&s.app).await;
         for _ in 0..100 {
             let v: serde_json::Value = s.app.store.get("backup", "auto").unwrap();
@@ -1514,7 +1630,10 @@ async fn status_checks_everything() {
     s.until_slow("report", |w| w.edits.last().is_some_and(|e| e.contains("Telegram:"))).await;
     let t = s.world.lock().unwrap().edits.last().unwrap().clone();
     println!("{t}");
-    assert!(t.contains("✅ Telegram") && t.contains("Disk:") && t.contains("▫️ Bot asisten"), "{t}");
+    assert!(
+        t.contains("✅ Telegram") && t.contains("Disk:") && t.contains("▫️ Bot asisten"),
+        "{t}"
+    );
     assert!(t.contains("▫️ Backup otomatis: mati"));
     if t.contains("✅ yt-dlp") {
         assert!(t.contains("⚠️ Cookies") && t.contains("Ekspor cookies baru"), "{t}");
@@ -1539,8 +1658,18 @@ fn choices(s: &Server) -> (String, String) {
     let w = s.world.lock().unwrap();
     let (_, text, keys) = w.shown.last().unwrap();
     let pictures = [
-        ("🍎", "apel"), ("🐱", "kucing"), ("🚗", "mobil"), ("⚽", "bola"), ("🌙", "bulan"), ("🐟", "ikan"),
-        ("🏠", "rumah"), ("🌵", "kaktus"), ("🍌", "pisang"), ("✈️", "pesawat"), ("🎸", "gitar"), ("🐘", "gajah"),
+        ("🍎", "apel"),
+        ("🐱", "kucing"),
+        ("🚗", "mobil"),
+        ("⚽", "bola"),
+        ("🌙", "bulan"),
+        ("🐟", "ikan"),
+        ("🏠", "rumah"),
+        ("🌵", "kaktus"),
+        ("🍌", "pisang"),
+        ("✈️", "pesawat"),
+        ("🎸", "gitar"),
+        ("🐘", "gajah"),
     ];
     let right = pictures.iter().find(|p| text.contains(&format!("gambar {} ", p.1))).unwrap().0;
     let all: Vec<_> = keys[..2].iter().flatten().collect();
@@ -1559,8 +1688,14 @@ fn free(s: &Server, user: i64) -> bool {
 #[tokio::test]
 async fn captcha_lets_people_in() {
     let s = with_captcha().await;
-    s.app.store.set("welcome", &grammers_session::types::PeerId::channel(GROUP).unwrap().to_string(),
-        &serde_json::json!({"html": "Selamat datang {name}", "media": null})).unwrap();
+    s.app
+        .store
+        .set(
+            "welcome",
+            &grammers_session::types::PeerId::channel(GROUP).unwrap().to_string(),
+            &serde_json::json!({"html": "Selamat datang {name}", "media": null}),
+        )
+        .unwrap();
     joins(&s, 10, BUDI);
     s.until("question", |w| w.shown.len() == 1).await;
     s.settle().await;
@@ -1607,8 +1742,15 @@ async fn captcha_removes_those_who_fail() {
     s.settle().await;
     let key = s.app.store.keys("captcha:wait")[0].clone();
     let shift = |by: i64| {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
-        s.app.store.update("captcha:wait", &key, |v: &mut serde_json::Value| v["until"] = (now - by).into()).unwrap();
+        let now =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+                as i64;
+        s.app
+            .store
+            .update("captcha:wait", &key, |v: &mut serde_json::Value| {
+                v["until"] = (now - by).into()
+            })
+            .unwrap();
     };
     shift(5000);
     crate::dispatch::tick(&s.app).await;
@@ -1652,7 +1794,8 @@ fn rights() -> grammers_client::tl::types::ChatBannedRights {
 #[tokio::test]
 async fn captcha_works_without_join_messages_and_limits_raids() {
     let s = with_captcha().await;
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i32;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+        as i32;
     s.world.lock().unwrap().joined.insert(BUDI, now + 1);
     s.full(in_group(10, BUDI, "promo"));
     s.until("asked", |w| w.shown.len() == 1 && w.deleted.contains(&10)).await;
@@ -1709,7 +1852,10 @@ async fn packaged_scripts_reach_their_sites_only() {
         (12, "http_text(\"https://a.b:8443/\")", "tidak boleh membuka"),
         (13, "http_text(\"https://a.b@evil.com/\")", "tidak boleh membuka https://evil.com"),
     ] {
-        s.app.scripts.install("nakal", &format!("//! x\n//! internet: a.b\nfn run(c) {{ {body} }}")).unwrap();
+        s.app
+            .scripts
+            .install("nakal", &format!("//! x\n//! internet: a.b\nfn run(c) {{ {body} }}"))
+            .unwrap();
         last_edit(&s, id, ".nakal", want).await;
     }
     assert_eq!(log.lock().unwrap().len(), n);
@@ -1730,13 +1876,21 @@ async fn scripts_can_edit_and_be_cancelled() {
     let all: Vec<String> = s.world.lock().unwrap().edits[from..].to_vec();
     assert_eq!(all, ["a▌", "ab▌", "abc"].map(|t| format!("{MARK}{t}")));
 
-    s.app.scripts.install("lama", "//! x\nfn run(c) { edit(\"mulai\"); sleep(60000); edit(\"akhir\"); \"selesai\" }").unwrap();
+    s.app
+        .scripts
+        .install(
+            "lama",
+            "//! x\nfn run(c) { edit(\"mulai\"); sleep(60000); edit(\"akhir\"); \"selesai\" }",
+        )
+        .unwrap();
     s.full(message(3, ME, false, ".lama"));
     s.until("started", |w| w.edits.last().is_some_and(|e| e.contains("mulai"))).await;
     assert!(command(&s, 4, ".cancel semua").await.contains("lama"));
     s.until("over", |_| s.app.tasks.list().is_empty()).await;
     s.settle().await;
-    assert!(!s.world.lock().unwrap().edits.iter().any(|e| e.contains("akhir") || e.contains("selesai")));
+    assert!(
+        !s.world.lock().unwrap().edits.iter().any(|e| e.contains("akhir") || e.contains("selesai"))
+    );
 }
 
 fn has(program: &str, arg: &str) -> bool {
@@ -1795,7 +1949,8 @@ async fn pdf_tools() {
     run(34, ".pdf ambil 2,1,2");
     s.until("cut", |w| w.media.len() == 4).await;
     run(35, ".pdf ambil 3");
-    s.until("no such page", |w| w.edits.last().is_some_and(|e| e.contains("punya 2 halaman"))).await;
+    s.until("no such page", |w| w.edits.last().is_some_and(|e| e.contains("punya 2 halaman")))
+        .await;
 
     // The second PDF of the chat; the one of someone else's chat does not count.
     let mut m = message(36, ME, false, "");
@@ -1842,7 +1997,11 @@ async fn text_becomes_a_voice_message() {
     last_edit(&s, 5, ".tts", "tulis teksnya").await;
 }
 
-fn release(version: &str, file: &[u8], sha256: Option<String>) -> Vec<(&'static str, u16, Vec<u8>)> {
+fn release(
+    version: &str,
+    file: &[u8],
+    sha256: Option<String>,
+) -> Vec<(&'static str, u16, Vec<u8>)> {
     use sha2::Digest;
     let hash = || sha2::Sha256::digest(file).iter().map(|b| format!("{b:02x}")).collect();
     let name = crate::update::asset().unwrap();
@@ -1851,7 +2010,11 @@ fn release(version: &str, file: &[u8], sha256: Option<String>) -> Vec<(&'static 
         "digest": format!("sha256:{}", sha256.unwrap_or_else(hash)),
         "browser_download_url": format!("https://github.com/inipew/ferrobot/releases/download/v{version}/{name}")}]});
     vec![
-        ("api.github.com/repos/inipew/ferrobot/releases/latest", 200, serde_json::to_vec(&v).unwrap()),
+        (
+            "api.github.com/repos/inipew/ferrobot/releases/latest",
+            200,
+            serde_json::to_vec(&v).unwrap(),
+        ),
         ("github.com/inipew/ferrobot/releases/download/", 200, file.to_vec()),
     ]
 }

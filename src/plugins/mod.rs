@@ -1,13 +1,13 @@
 use crate::plugin::Plugin;
 
 mod admin;
+mod afk;
 mod ai;
 mod archive;
-mod afk;
 mod backup;
+mod botpm;
 mod captcha;
 mod clips;
-mod botpm;
 pub mod content;
 pub mod core;
 pub mod deps;
@@ -19,18 +19,15 @@ mod greetings;
 mod guard;
 mod internet;
 mod misc;
-mod warns;
-pub mod whisper;
-mod ytdlp;
 mod nightmode;
-mod profile;
-mod reminders;
-mod schedule;
 mod notes;
 mod ocr;
 mod pdf;
 mod pictures;
 mod pmpermit;
+mod profile;
+mod reminders;
+mod schedule;
 pub mod scripts;
 mod shell;
 mod snips;
@@ -39,6 +36,9 @@ mod stickers;
 mod taglog;
 mod tts;
 pub mod update;
+mod warns;
+pub mod whisper;
+mod ytdlp;
 
 /// Order matters for `on_message`: pmpermit comes first so that it can stop strangers' messages
 /// from triggering anything else.

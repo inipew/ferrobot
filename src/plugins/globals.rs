@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use grammers_client::InvocationError;
 use grammers_session::types::{PeerId, PeerKind, PeerRef};
 use serde::{Deserialize, Serialize};
-use tracing::info;
+use tracing::{info, warn};
 
 use super::greetings::joined;
 use crate::app::App;
@@ -58,6 +58,7 @@ impl Plugin for Globals {
         }
         let mut people = joined(m);
         people.extend(m.sender_id());
+        let mut dealt = false;
         for id in people {
             let key = id.to_string();
             let punish = if app.store.has(BANS, &key) {
@@ -73,14 +74,22 @@ impl Plugin for Globals {
             }
             // Loads the details needed to act on them.
             app.author(m).await?;
-            let user = app.known_peer(id).await?;
-            let done = one(app, chat, user, punish).await;
-            m.delete().await?;
-            done?;
-            info!("{key} ditindak di {} karena ada di daftar global", chat.id);
-            return Ok(Flow::Stop);
+            let done = match app.known_peer(id).await {
+                Ok(user) => one(app, chat, user, punish).await,
+                Err(e) => Err(e),
+            };
+            // One failure must not spare the others who came along.
+            match done {
+                Ok(()) => info!("{key} ditindak di {} karena ada di daftar global", chat.id),
+                Err(e) => warn!("{key} di {}: {e:#}", chat.id),
+            }
+            dealt = true;
         }
-        Ok(Flow::Continue)
+        if !dealt {
+            return Ok(Flow::Continue);
+        }
+        m.delete().await?;
+        Ok(Flow::Stop)
     }
 }
 
@@ -139,7 +148,8 @@ fn list(app: &App, ns: &str, t: &Target) -> Result<()> {
 }
 
 fn report(what: &str, t: &Target, result: &str) -> String {
-    let reason = if t.rest.is_empty() { String::new() } else { format!("\nAlasan: {}", esc(&t.rest)) };
+    let reason =
+        if t.rest.is_empty() { String::new() } else { format!("\nAlasan: {}", esc(&t.rest)) };
     format!("{what} {}: {result}{reason}", t.link())
 }
 
@@ -188,7 +198,8 @@ async fn glist(c: &Ctx) -> Result<()> {
             let Some(e) = app.store.get::<Entry>(ns, &k) else { continue };
             let id = k.parse().ok().and_then(PeerId::from_bot_api_dialog_id);
             let who = id.map_or_else(|| esc(&e.name), |id| mention(id, &e.name));
-            let why = if e.reason.is_empty() { String::new() } else { format!(": {}", esc(&e.reason)) };
+            let why =
+                if e.reason.is_empty() { String::new() } else { format!(": {}", esc(&e.reason)) };
             text = text.item(raw(format!("{who}{why}")));
         }
     }

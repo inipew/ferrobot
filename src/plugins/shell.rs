@@ -9,7 +9,7 @@ use tokio::process::Command as Process;
 use crate::cmd;
 use crate::ctx::Ctx;
 use crate::plugin::{Command, Plugin};
-use crate::util::esc;
+use crate::util::{esc, lock};
 
 /// Output kept per stream; the rest is read and dropped so that the process does not block.
 const MAX_OUTPUT: usize = 512 * 1024;
@@ -24,7 +24,13 @@ impl Plugin for Shell {
         "shell"
     }
     fn commands(&self) -> Vec<Command> {
-        vec![cmd!(Owner, ["sh", "exec"], "<perintah>", "Jalankan perintah shell (perlu enable_shell)", sh)]
+        vec![cmd!(
+            Owner,
+            ["sh", "exec"],
+            "<perintah>",
+            "Jalankan perintah shell (perlu enable_shell)",
+            sh
+        )]
     }
 }
 
@@ -39,14 +45,14 @@ struct Finished {
 type Buffer = Arc<Mutex<Vec<u8>>>;
 
 fn text(b: &Buffer) -> String {
-    let b = b.lock().unwrap_or_else(|e| e.into_inner());
+    let b = lock(b);
     String::from_utf8_lossy(&b).trim_end().to_string()
 }
 
 async fn drain(mut r: impl AsyncRead + Unpin, into: Buffer) {
     let mut buf = [0u8; 8192];
     while let Ok(n @ 1..) = r.read(&mut buf).await {
-        let mut kept = into.lock().unwrap_or_else(|e| e.into_inner());
+        let mut kept = lock(&into);
         let room = MAX_OUTPUT.saturating_sub(kept.len());
         kept.extend_from_slice(&buf[..n.min(room)]);
     }
@@ -203,7 +209,8 @@ mod tests {
     #[tokio::test]
     async fn background_job_and_huge_output_do_not_hang() {
         let t = Instant::now();
-        let f = go("sleep 30 & head -c 3000000 /dev/zero | tr '\\0' x", Duration::from_secs(10)).await;
+        let f =
+            go("sleep 30 & head -c 3000000 /dev/zero | tr '\\0' x", Duration::from_secs(10)).await;
         assert_eq!(f.stdout.len(), MAX_OUTPUT);
         assert!(t.elapsed() < Duration::from_secs(5));
     }

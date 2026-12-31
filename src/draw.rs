@@ -12,6 +12,7 @@ use image::imageops::FilterType;
 use image::{DynamicImage, Rgba, RgbaImage, imageops};
 
 use crate::imaging::decode;
+use crate::util::lock;
 
 /// Open Sans for text and a plain emoji font, so that this works on a bare server. Other scripts
 /// and colorful emoji come from the fonts of the system, if it has them.
@@ -34,9 +35,7 @@ static FONTS: LazyLock<Mutex<(FontSystem, SwashCache)>> = LazyLock::new(|| {
     db.set_sans_serif_family("Open Sans");
     // Whatever fixed-width font there is. Without any, code just looks like other text.
     let known = ["DejaVu Sans Mono", "Noto Sans Mono", "Liberation Mono", "Droid Sans Mono"];
-    let fixed = known.iter().find(|n| {
-        db.faces().any(|f| f.families.iter().any(|(x, _)| x == *n))
-    });
+    let fixed = known.iter().find(|n| db.faces().any(|f| f.families.iter().any(|(x, _)| x == *n)));
     db.set_monospace_family(*fixed.unwrap_or(&"Open Sans"));
     Mutex::new((FontSystem::new_with_locale_and_db("id".into(), db), SwashCache::new()))
 });
@@ -159,7 +158,14 @@ fn blend(img: &mut RgbaImage, x: i32, y: i32, c: [u8; 3], alpha: f32) {
 }
 
 impl Label {
-    fn draw(&self, img: &mut RgbaImage, f: &mut (FontSystem, SwashCache), x: f32, y: f32, c: Color) {
+    fn draw(
+        &self,
+        img: &mut RgbaImage,
+        f: &mut (FontSystem, SwashCache),
+        x: f32,
+        y: f32,
+        c: Color,
+    ) {
         let (x, y) = (x.round() as i32, y.round() as i32);
         self.buffer.draw(&mut f.0, &mut f.1, c, |dx, dy, w, h, c| {
             for py in 0..h as i32 {
@@ -294,8 +300,9 @@ pub fn quote(items: &[Quote]) -> Result<RgbaImage> {
     if items.is_empty() {
         bail!("tidak ada pesan");
     }
-    let mut fonts = FONTS.lock().unwrap_or_else(|e| e.into_inner());
-    let same = |a: Option<&Quote>, b: &Quote| a.is_some_and(|a| a.seed == b.seed && a.name == b.name);
+    let mut fonts = lock(&FONTS);
+    let same =
+        |a: Option<&Quote>, b: &Quote| a.is_some_and(|a| a.seed == b.seed && a.name == b.name);
     let laid: Vec<_> = items
         .iter()
         .enumerate()
@@ -378,7 +385,7 @@ pub fn meme(picture: &[u8], top: &str, bottom: &str) -> Result<RgbaImage> {
     };
     let mut img = img.to_rgba8();
     let (w, h) = (img.width() as f32, img.height() as f32);
-    let mut fonts = FONTS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut fonts = lock(&FONTS);
     for (text, at_top) in [(top, true), (bottom, false)] {
         let text = text.trim().to_uppercase();
         if text.is_empty() {
@@ -420,7 +427,8 @@ pub fn meme(picture: &[u8], top: &str, bottom: &str) -> Result<RgbaImage> {
 
 /// A QR code with its quiet zone, large enough to scan from a screen.
 pub fn qr(text: &str) -> Result<RgbaImage> {
-    let code = qrcode::QrCode::new(text.as_bytes()).ok().context("teks terlalu panjang untuk QR")?;
+    let code =
+        qrcode::QrCode::new(text.as_bytes()).ok().context("teks terlalu panjang untuk QR")?;
     let n = code.width() as u32;
     let colors = code.to_colors();
     let small = RgbaImage::from_fn(n + 8, n + 8, |x, y| {
@@ -503,7 +511,8 @@ mod tests {
     fn quotes() {
         let short = quote(&[q("Budi", 3, "Halo")]).unwrap();
         keep("short.png", &short);
-        let photo = png(RgbaImage::from_fn(300, 200, |x, y| Rgba([x as u8, y as u8, 150, 255]))).unwrap();
+        let photo =
+            png(RgbaImage::from_fn(300, 200, |x, y| Rgba([x as u8, y as u8, 150, 255]))).unwrap();
         let long = Quote {
             reply: Some(("Sari Dewi".into(), "Kapan rilis versi barunya? ".repeat(5))),
             text: vec![
@@ -536,15 +545,23 @@ mod tests {
 
     #[test]
     fn long_words_do_not_overflow() {
-        let img = quote(&[q("Nama yang amat sangat panjang sekali sampai tidak muat", 0, &"a".repeat(200))]).unwrap();
+        let img = quote(&[q(
+            "Nama yang amat sangat panjang sekali sampai tidak muat",
+            0,
+            &"a".repeat(200),
+        )])
+        .unwrap();
         keep("wrap.png", &img);
         assert!(img.width() as f32 <= WIDTH);
     }
 
     #[test]
     fn memes() {
-        let photo = png(RgbaImage::from_fn(400, 300, |x, y| Rgba([90, (x / 2) as u8, y as u8, 255]))).unwrap();
-        let img = meme(&photo, "ketika kode jalan", "di percobaan pertama tanpa error sama sekali").unwrap();
+        let photo =
+            png(RgbaImage::from_fn(400, 300, |x, y| Rgba([90, (x / 2) as u8, y as u8, 255])))
+                .unwrap();
+        let img = meme(&photo, "ketika kode jalan", "di percobaan pertama tanpa error sama sekali")
+            .unwrap();
         keep("meme.png", &img);
         assert_eq!(img.width(), 1280);
         assert!(img.pixels().any(|p| p.0 == [255, 255, 255, 255]));

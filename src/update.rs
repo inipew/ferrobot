@@ -5,6 +5,7 @@
 //! fails before that, for whatever reason, the new program itself puts the old one back and
 //! starts it: there may be nothing else on the machine that would.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -90,25 +91,20 @@ fn write(exe: &Path, t: &Trial) -> Result<()> {
 
 /// Which version a program says it is. Also shows that it runs on this machine at all.
 pub async fn version_of(program: &Path) -> Result<String> {
-    let run = async {
-        loop {
-            let run = tokio::process::Command::new(program)
-                .arg("--version")
-                .stdin(std::process::Stdio::null())
-                .kill_on_drop(true)
-                .output();
-            match run.await {
-                // Another command that was started while the file was being written still has it
-                // open for a moment.
-                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                }
-                other => break other,
+    let mut tries = 0;
+    let out = loop {
+        let mut p = tokio::process::Command::new(program);
+        match crate::process::output(p.arg("--version"), Duration::from_secs(20)).await {
+            // Another command that was started while the file was being written still has it open
+            // for a moment.
+            Err(e) if e.kind() == ErrorKind::ExecutableFileBusy && tries < 50 => {
+                tries += 1;
+                tokio::time::sleep(Duration::from_millis(100)).await;
             }
+            Err(e) if e.kind() == ErrorKind::TimedOut => bail!("program itu macet"),
+            other => break other.context("program itu tidak bisa dijalankan di mesin ini")?,
         }
     };
-    let out = tokio::time::timeout(Duration::from_secs(20), run).await.context("program itu macet")?;
-    let out = out.context("program itu tidak bisa dijalankan di mesin ini")?;
     let text = String::from_utf8_lossy(&out.stdout);
     match text.trim().strip_prefix("ferrobot ") {
         Some(v) if out.status.success() => Ok(v.to_string()),

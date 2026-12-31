@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::Mutex as StdMutex;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -9,16 +9,15 @@ use grammers_client::tl;
 use grammers_session::types::{PeerId, PeerKind, PeerRef};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::Mutex;
 use tracing::{info, warn};
 
 use super::{afk, content::Content};
 use crate::app::{App, MARK};
-use crate::ui::{Button, Keyboard, Text, View, raw};
-use crate::{action, cmd};
 use crate::ctx::{Ctx, Target, mention, peer_name, split_first};
-use crate::plugin::{ActionFn, Answer, Command, Press, Event, Flow, Plugin, parse_command};
-use crate::util::{esc, fill};
+use crate::plugin::{ActionFn, Answer, Command, Event, Flow, Plugin, Press, parse_command};
+use crate::ui::{Button, Keyboard, Text, View, raw};
+use crate::util::{Turns, esc, fill, lock};
+use crate::{action, cmd};
 
 /// Decisions about people: allowed or explicitly not.
 const PEOPLE: &str = "pm_ok";
@@ -34,10 +33,10 @@ const SERVICE: [i64; 4] = [777000, 42777, 333000, 1271266957];
 
 #[derive(Default)]
 pub struct PmPermit {
-    /// Messages are handled in parallel; counting and warning must not be.
-    turn: Mutex<()>,
+    /// Messages are handled in parallel; counting and warning one person must not be.
+    turns: Turns<PeerId>,
     /// Just blocked: messages already under way need no further answer.
-    blocked: StdMutex<HashMap<PeerId, Instant>>,
+    blocked: Mutex<HashMap<PeerId, Instant>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -125,8 +124,11 @@ async fn clear_warning(app: &App, chat: PeerRef) -> Result<()> {
     let key = chat.id.to_string();
     let old: Option<Warned> = app.store.get(WARNED, &key);
     app.store.remove(WARNED, &key)?;
-    if let Some(id) = old.and_then(|w| w.notice) {
-        app.client.delete_messages(chat, &[id]).await?;
+    // The decision about the person stands, with or without the old notice.
+    if let Some(id) = old.and_then(|w| w.notice)
+        && let Err(e) = app.client.delete_messages(chat, &[id]).await
+    {
+        warn!("pmpermit: peringatan lama tidak terhapus: {e}");
     }
     Ok(())
 }
@@ -158,12 +160,11 @@ impl PmPermit {
             let block = flag(app, "blokir", true);
             if block {
                 app.store.remove(WARNED, &key)?;
-                self.blocked
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(u.id(), Instant::now());
+                lock(&self.blocked).insert(u.id(), Instant::now());
                 // Blocking matters more than saying so.
-                if let Err(e) = app.send(chat, None, "🚫 Terlalu banyak pesan, kamu diblokir.", None).await {
+                if let Err(e) =
+                    app.send(chat, None, "🚫 Terlalu banyak pesan, kamu diblokir.", None).await
+                {
                     warn!("pmpermit: {e:#}");
                 }
                 set_blocked(app, chat, true).await?;
@@ -251,9 +252,12 @@ impl Plugin for PmPermit {
             // Answering a stranger counts as approval. An empty text is a file or sticker, which
             // the bot may have sent, and a refused person stays refused until `.approve`.
             if !ev.msg.text().is_empty() && person(app, id).is_none() {
-                let _turn = self.turn.lock().await;
-                decide(app, id, true, "", "kamu pernah membalas")?;
-                clear_warning(app, app.chat_of(ev.msg).await?).await?;
+                let _turn = self.turns.wait(id).await;
+                // A command may have decided while this one waited.
+                if person(app, id).is_none() {
+                    decide(app, id, true, "", "kamu pernah membalas")?;
+                    clear_warning(app, app.chat_of(ev.msg).await?).await?;
+                }
             }
             return Ok(Flow::Continue);
         }
@@ -266,13 +270,13 @@ impl Plugin for PmPermit {
         if known_reason(app, &u).is_some() {
             return Ok(Flow::Continue);
         }
-        let _turn = self.turn.lock().await;
+        let _turn = self.turns.wait(id).await;
         // Another message may have changed this while waiting.
         if known_reason(app, &u).is_some() {
             return Ok(Flow::Continue);
         }
         {
-            let mut b = self.blocked.lock().unwrap_or_else(|e| e.into_inner());
+            let mut b = lock(&self.blocked);
             b.retain(|_, t| t.elapsed() < Duration::from_secs(30));
             if b.contains_key(&id) {
                 return Ok(Flow::Stop);

@@ -378,9 +378,7 @@ impl World {
         self.bot_box.insert(m.id, m.clone());
         self.bot_pts += 1;
         let pts = self.bot_pts;
-        self.tell_bot(
-            tl::types::UpdateNewMessage { message: m.into(), pts, pts_count: 1 }.into(),
-        );
+        self.tell_bot(tl::types::UpdateNewMessage { message: m.into(), pts, pts_count: 1 }.into());
     }
 
     /// The answer to something the helper bot sent.
@@ -462,7 +460,8 @@ impl World {
             )
             .to_bytes());
         }
-        let mut m = if channel { in_chat(to, id, ME, &text) } else { message(id, to, to != ME, &text) };
+        let mut m =
+            if channel { in_chat(to, id, ME, &text) } else { message(id, to, to != ME, &text) };
         m.media = media;
         self.messages.insert(id, m.clone());
         let new = if channel {
@@ -493,7 +492,9 @@ impl World {
 
     fn check_item(&self, item: &tl::enums::InputStickerSetItem) -> Result<String, &'static str> {
         let tl::enums::InputStickerSetItem::Item(i) = item;
-        let tl::enums::InputDocument::Document(d) = &i.document else { return Err("STICKERS_EMPTY") };
+        let tl::enums::InputDocument::Document(d) = &i.document else {
+            return Err("STICKERS_EMPTY");
+        };
         if self.only_own_files && d.id != OWN_FILE {
             return Err("STICKER_FILE_INVALID");
         }
@@ -553,15 +554,14 @@ impl World {
             f::messages::Search::CONSTRUCTOR_ID => self.listing(self.history.clone()),
             f::users::GetUsers::CONSTRUCTOR_ID => {
                 let r = call!(f::users::GetUsers);
-                let l: Vec<_> = r
-                    .id
-                    .iter()
-                    .map(|u| match u {
-                        tl::enums::InputUser::User(u) => self.users[&u.user_id].clone(),
-                        _ if bot => helper(),
-                        _ => self.users[&ME].clone(),
-                    })
-                    .collect();
+                let l: Vec<_> =
+                    r.id.iter()
+                        .map(|u| match u {
+                            tl::enums::InputUser::User(u) => self.users[&u.user_id].clone(),
+                            _ if bot => helper(),
+                            _ => self.users[&ME].clone(),
+                        })
+                        .collect();
                 Ok(bytes(&l))
             }
             f::messages::SendMessage::CONSTRUCTOR_ID => {
@@ -677,9 +677,11 @@ impl World {
                     tl::types::messages::AffectedMessages { pts, pts_count: n },
                 )))
             }
-            f::channels::GetChannels::CONSTRUCTOR_ID => Ok(bytes(
-                &tl::enums::messages::Chats::Chats(tl::types::messages::Chats { chats: vec![group()] }),
-            )),
+            f::channels::GetChannels::CONSTRUCTOR_ID => {
+                Ok(bytes(&tl::enums::messages::Chats::Chats(tl::types::messages::Chats {
+                    chats: vec![group()],
+                })))
+            }
             f::channels::EditBanned::CONSTRUCTOR_ID => {
                 let r = call!(f::channels::EditBanned);
                 let tl::enums::ChatBannedRights::Rights(rights) = r.banned_rights;
@@ -800,15 +802,13 @@ impl World {
                     },
                 )))
             }
-            f::contacts::ResolveUsername::CONSTRUCTOR_ID => {
-                Ok(bytes(&tl::enums::contacts::ResolvedPeer::Peer(
-                    tl::types::contacts::ResolvedPeer {
-                        peer: tl::types::PeerUser { user_id: HELPER }.into(),
-                        chats: vec![],
-                        users: vec![helper()],
-                    },
-                )))
-            }
+            f::contacts::ResolveUsername::CONSTRUCTOR_ID => Ok(bytes(
+                &tl::enums::contacts::ResolvedPeer::Peer(tl::types::contacts::ResolvedPeer {
+                    peer: tl::types::PeerUser { user_id: HELPER }.into(),
+                    chats: vec![],
+                    users: vec![helper()],
+                }),
+            )),
             f::messages::GetInlineBotResults::CONSTRUCTOR_ID => {
                 let r = call!(f::messages::GetInlineBotResults);
                 self.waiting = Some(req);
@@ -823,7 +823,9 @@ impl World {
                     other => panic!("{other:?}"),
                 });
                 if let Some(x) = &self.inline {
-                    let tl::enums::InputBotInlineMessage::Text(t) = &x.send_message else { panic!() };
+                    let tl::enums::InputBotInlineMessage::Text(t) = &x.send_message else {
+                        panic!()
+                    };
                     self.inline_results.push(buttons(t.reply_markup.clone()));
                 }
                 if let Some(req) = self.waiting.take() {
@@ -959,7 +961,8 @@ impl World {
                 Ok(bytes(&tl::enums::messages::StickerSet::Set(tl::types::messages::StickerSet {
                     set: tl::enums::StickerSet::from_bytes(&buf).unwrap(),
                     packs: vec![
-                        tl::types::StickerPack { emoticon: "😺".into(), documents: vec![1, 2] }.into(),
+                        tl::types::StickerPack { emoticon: "😺".into(), documents: vec![1, 2] }
+                            .into(),
                         tl::types::StickerPack { emoticon: "😸".into(), documents: vec![2] }.into(),
                     ],
                     keywords: vec![],
@@ -1180,9 +1183,7 @@ impl Server {
             serve(sock, w, pushes, true).await;
         });
         let session = session(self.app.config.data_dir.join("bot.json"), port, HELPER).await;
-        crate::assistant::connect(self.app.clone(), session, "", Default::default())
-            .await
-            .unwrap();
+        crate::assistant::connect(self.app.clone(), session, "", Default::default()).await.unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
         self
     }
@@ -1236,7 +1237,12 @@ impl Server {
         let dir = tempfile::tempdir().unwrap();
         let mut config: Config = toml::from_str("api_id = 1\napi_hash = 'x'\nenable_shell = true\ntts = 'espeak-ng'\n[ai]\nurl = 'https://ai.contoh/v1/'\nmodel = 'm'\nkey = 'kunci'").unwrap();
         // Relative, as with the default `data`: programs may report absolute paths back.
-        let up = std::env::current_dir().unwrap().components().skip(1).map(|_| "..").collect::<std::path::PathBuf>();
+        let up = std::env::current_dir()
+            .unwrap()
+            .components()
+            .skip(1)
+            .map(|_| "..")
+            .collect::<std::path::PathBuf>();
         config.data_dir = up.join(dir.path().strip_prefix("/").unwrap());
         let session = session(config.session_file(), port, ME).await;
 
@@ -1252,10 +1258,8 @@ impl Server {
         // Never the test program itself.
         app.exe = dir.path().join("ferrobot");
         let app = Arc::new(app);
-        let mut stream = client
-            .stream_updates(updates, UpdatesConfiguration { catch_up: false })
-            .await
-            .unwrap();
+        let mut stream =
+            client.stream_updates(updates, UpdatesConfiguration { catch_up: false }).await.unwrap();
         let a = app.clone();
         tokio::spawn(async move {
             while let Ok(u) = stream.next().await {

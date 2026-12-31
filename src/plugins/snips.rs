@@ -130,6 +130,9 @@ mod tests {
         assert_eq!(expand("harga $5 $bcaku $", look), None);
         let link = "<a href=\"x?$bca\">a</a>";
         assert_eq!(expand(link, look), None);
-        assert_eq!(expand(&format!("{link} $bca"), look).unwrap(), format!("{link} <code>123</code>"));
+        assert_eq!(
+            expand(&format!("{link} $bca"), look).unwrap(),
+            format!("{link} <code>123</code>")
+        );
     }
 }

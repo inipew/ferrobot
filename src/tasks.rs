@@ -1,11 +1,14 @@
 //! Commands that are running right now, so that they can be listed and cancelled.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use grammers_session::types::PeerId;
 use tokio::sync::Notify;
+
+use crate::util::lock;
 
 #[derive(Default)]
 pub struct Tasks(Arc<Mutex<Running>>);
@@ -31,10 +34,6 @@ pub struct Ticket {
     id: u32,
     cancel: Arc<Notify>,
     list: Arc<Mutex<Running>>,
-}
-
-fn lock(m: &Mutex<Running>) -> MutexGuard<'_, Running> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Tasks {
@@ -65,6 +64,39 @@ impl Tasks {
                 t.label.clone()
             })
             .collect()
+    }
+}
+
+/// A job in the background, at most once at a time.
+#[derive(Default, Clone)]
+pub struct Single(Arc<AtomicBool>);
+
+struct Busy(Single);
+
+impl Drop for Busy {
+    // Also after a panic, or it would never run again.
+    fn drop(&mut self) {
+        self.0.0.store(false, Ordering::SeqCst);
+    }
+}
+
+impl Single {
+    /// Does nothing if it still runs. A slow job started this way does not hold up the timer.
+    pub fn start(
+        &self,
+        what: &'static str,
+        job: impl Future<Output = anyhow::Result<()>> + Send + 'static,
+    ) {
+        if self.0.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let busy = Busy(self.clone());
+        tokio::spawn(async move {
+            let _busy = busy;
+            if let Err(e) = job.await {
+                tracing::warn!("{what}: {e:#}");
+            }
+        });
     }
 }
 

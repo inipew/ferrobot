@@ -9,7 +9,7 @@ use zip::result::ZipError;
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
-use super::files::{Scratch, describe, free_path, is_secret, protected, save, upload};
+use super::files::{Scratch, describe, free_path, is_secret, may_save, save, upload};
 use crate::app::App;
 use crate::cmd;
 use crate::ctx::{Ctx, split_first};
@@ -121,9 +121,7 @@ async fn pack(c: &Ctx) -> Result<()> {
             std::fs::create_dir(&input)?;
             let mut files = vec![];
             for m in album(c, m).await? {
-                if protected(&m) && !c.app.is_mine(&m) {
-                    bail!("pemilik chat itu melarang menyimpan konten");
-                }
+                may_save(&c.app, &m)?;
                 let Some(media) = m.media() else { continue };
                 let Some((name, size)) = describe(&media, m.id()) else { continue };
                 let path = free_path(&input, &safe_file_name(&name));
@@ -160,9 +158,8 @@ async fn pack(c: &Ctx) -> Result<()> {
     let n = files.len();
     tokio::task::spawn_blocking(move || write_zip(&files, &to)).await??;
     let up = upload(c, &out, &name).await?;
-    let msg = InputMessage::new().text(format!("🗜 {n} file")).document(up).reply_to(c.anchor());
-    c.app.client.send_message(c.chat().await?, msg).await?;
-    c.delete_command().await
+    let msg = InputMessage::new().text(format!("🗜 {n} file")).document(up);
+    c.answer(msg).await
 }
 
 fn explain(e: ZipError) -> anyhow::Error {
@@ -228,9 +225,7 @@ async fn unpack(c: &Ctx) -> Result<()> {
         _ => (false, c.args.clone()),
     };
     let r = c.need_reply().await?;
-    if protected(&r) && !c.app.is_mine(&r) {
-        bail!("pemilik chat itu melarang menyimpan konten");
-    }
+    may_save(&c.app, &r)?;
     let Some(media @ Media::Document(_)) = r.media() else { bail!("reply ke file ZIP") };
     let (name, size) = describe(&media, r.id()).context("reply ke file ZIP")?;
     if size.is_some_and(|s| s > MAX_TOTAL) {
@@ -241,10 +236,9 @@ async fn unpack(c: &Ctx) -> Result<()> {
     let downloads = c.app.config.downloads_dir();
     tokio::fs::create_dir_all(&downloads).await?;
     // Next to its final place, which may be on another disk than the rest of the data.
-    let out = Scratch(downloads.join(format!(".unzip-{}-{:x}", c.msg.id(), fastrand::u64(..))));
+    let out = Scratch::inside(&downloads)?;
     save(c, &media, &input, &name, size).await?;
     c.say(format!("📦 Mengekstrak <code>{}</code>…", esc(&name))).await?;
-    std::fs::create_dir(&out.0)?;
     let to = out.0.clone();
     let files = tokio::task::spawn_blocking(move || {
         let password = Some(password.as_str()).filter(|p| !p.is_empty());
@@ -254,7 +248,10 @@ async fn unpack(c: &Ctx) -> Result<()> {
 
     if send {
         if files.len() > MAX_SENT {
-            bail!("isinya {} file, terlalu banyak untuk dikirim. Pakai unzip tanpa kirim", files.len());
+            bail!(
+                "isinya {} file, terlalu banyak untuk dikirim. Pakai unzip tanpa kirim",
+                files.len()
+            );
         }
         for (path, size) in &files {
             // Telegram refuses empty files.
@@ -273,9 +270,10 @@ async fn unpack(c: &Ctx) -> Result<()> {
     let place = free_path(&downloads, &safe_file_name(&stem));
     tokio::fs::rename(&out.0, &place).await?;
     let total = files.iter().map(|f| f.1).sum();
-    let lines = files.iter().take(20).map(|(p, size)| {
-        raw(format!("{} {}", code(p.display().to_string()), fmt_bytes(*size)))
-    });
+    let lines = files
+        .iter()
+        .take(20)
+        .map(|(p, size)| raw(format!("{} {}", code(p.display().to_string()), fmt_bytes(*size))));
     let more = files.len().saturating_sub(20);
     let text = Text::new()
         .title(format!("📦 {} file, {}", files.len(), fmt_bytes(total)))

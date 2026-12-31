@@ -85,8 +85,7 @@ impl M {
             ttl_period: None,
         };
         let peer = PeerId::user(self.chat).unwrap().to_ambient_ref();
-        let mut m =
-            Message::from_raw_short_updates(&app.client, short, InputMessage::new(), peer);
+        let mut m = Message::from_raw_short_updates(&app.client, short, InputMessage::new(), peer);
         m.raw = raw;
         m
     }
@@ -111,7 +110,10 @@ async fn only_the_owner_can_trigger_owner_commands() {
 
     assert!(!runs(&app, M { out: false, ..cmd() }).await, "incoming");
     assert!(!runs(&app, M { forwarded: true, ..cmd() }).await, "forwarded by the owner");
-    assert!(!runs(&app, M { forwarded: true, out: false, chat: ME, ..cmd() }).await, "saved forward");
+    assert!(
+        !runs(&app, M { forwarded: true, out: false, chat: ME, ..cmd() }).await,
+        "saved forward"
+    );
     assert!(!runs(&app, M { via_bot: true, ..cmd() }).await, "inline bot result");
     assert!(!runs(&app, M { text: format!("{MARK}.afk"), ..cmd() }).await, "automated output");
 

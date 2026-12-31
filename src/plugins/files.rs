@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, anyhow, bail};
-use grammers_client::media::{Media, Uploaded};
+use anyhow::{Context as _, Result, bail};
+use grammers_client::media::{Downloadable, Media, Uploaded};
 use grammers_client::message::{InputMessage, Message};
 use grammers_client::peer::Peer;
 use grammers_client::tl;
@@ -15,6 +15,7 @@ use tokio::io::{AsyncRead, AsyncWriteExt, ReadBuf};
 
 use crate::app::App;
 use crate::cmd;
+use crate::config::Config;
 use crate::ctx::{Ctx, split_first};
 use crate::plugin::{Command, Plugin};
 use crate::util::{esc, fmt_bytes, safe_file_name};
@@ -30,8 +31,20 @@ impl Plugin for Files {
     }
     fn commands(&self) -> Vec<Command> {
         vec![
-            cmd!(Owner, ["dl"], "[link] [nama]", "Unduh media yang di-reply, atau dari link pesan t.me, ke folder downloads", dl),
-            cmd!(Owner, ["ul"], "[foto] <path>", "Unggah file dari mesin ini; dengan foto, dikirim sebagai gambar", ul),
+            cmd!(
+                Owner,
+                ["dl"],
+                "[link] [nama]",
+                "Unduh media yang di-reply, atau dari link pesan t.me, ke folder downloads",
+                dl
+            ),
+            cmd!(
+                Owner,
+                ["ul"],
+                "[foto] <path>",
+                "Unggah file dari mesin ini; dengan foto, dikirim sebagai gambar",
+                ul
+            ),
             cmd!(Owner, ["ls"], "[path]", "Isi sebuah folder (default: downloads)", ls),
         ]
     }
@@ -65,6 +78,20 @@ pub fn free_path(dir: &Path, name: &str) -> PathBuf {
 
 /// A download in progress; the unfinished file disappears if it does not get its final name.
 pub struct Part(pub PathBuf);
+
+impl Part {
+    pub fn new(c: &Ctx, dir: &Path, name: &str) -> Self {
+        Self(dir.join(format!("{name}.{}.part", c.msg.id())))
+    }
+
+    /// Gives the finished file its name, chosen only now: another download may have taken one
+    /// meanwhile.
+    pub fn place(self, dir: &Path, name: &str) -> Result<PathBuf> {
+        let path = free_path(dir, name);
+        std::fs::rename(&self.0, &path)?;
+        Ok(path)
+    }
+}
 
 impl Drop for Part {
     fn drop(&mut self) {
@@ -107,18 +134,14 @@ async fn linked(c: &Ctx, place: Place, id: i32) -> Result<Message> {
         Place::Channel(n) => {
             c.app.known_peer(PeerId::channel(n).context("link tidak valid")?).await?
         }
-        Place::Name(n) => {
-            let p = c.app.client.resolve_username(&n).await?;
-            let p = p.with_context(|| format!("@{n} tidak ditemukan"))?;
-            p.to_ref().await.map_err(|e| anyhow!("{e}"))?.context("chat itu tidak bisa diakses")?
-        }
+        Place::Name(n) => c.app.by_username(&n).await?.1,
     };
     let found = c.app.client.get_messages_by_id(chat, &[id]).await?;
     found.into_iter().next().flatten().context("pesan di link itu tidak ditemukan")
 }
 
 /// Whether the chat's owner turned on "restrict saving content".
-pub fn protected(m: &Message) -> bool {
+fn protected(m: &Message) -> bool {
     let message = matches!(&m.raw, tl::enums::Message::Message(r) if r.noforwards);
     let chat = match m.peer() {
         Some(Peer::Channel(x)) => x.raw.noforwards,
@@ -132,26 +155,51 @@ pub fn protected(m: &Message) -> bool {
     message || chat
 }
 
+/// Refuses content that its owner does not want to be saved.
+pub fn may_save(app: &App, m: &Message) -> Result<()> {
+    if protected(m) && !app.is_mine(m) {
+        bail!("pemilik chat itu melarang menyimpan konten");
+    }
+    Ok(())
+}
+
+/// Downloads into memory.
+pub async fn fetch<D: Downloadable>(c: &Ctx, media: &D, max: usize) -> Result<Vec<u8>> {
+    let mut out = vec![];
+    let mut it = c.app.client.iter_download(media);
+    while let Some(chunk) = it.next().await? {
+        out.extend(chunk);
+        if out.len() > max {
+            bail!("file terlalu besar, maksimal {}", fmt_bytes(max as u64));
+        }
+    }
+    Ok(out)
+}
+
+/// Uploads from memory.
+pub async fn put(c: &Ctx, bytes: &[u8], name: &str) -> Result<Uploaded> {
+    let mut input = bytes;
+    Ok(c.app.client.upload_stream(&mut input, bytes.len(), name.into()).await?)
+}
+
 async fn dl(c: &Ctx) -> Result<()> {
     let (first, rest) = split_first(&c.args);
     let (m, wanted) = match parse_link(first) {
         Some((place, id)) => (linked(c, place, id).await?, rest),
         None => (c.need_reply().await?, c.args.as_str()),
     };
-    if protected(&m) && !c.app.is_mine(&m) {
-        bail!("pemilik chat itu melarang menyimpan konten");
-    }
+    may_save(&c.app, &m)?;
     let media = m.media().context("pesan itu tidak punya media")?;
-    let (default, total) = describe(&media, m.id()).context("jenis media itu tidak bisa diunduh")?;
+    let (default, total) =
+        describe(&media, m.id()).context("jenis media itu tidak bisa diunduh")?;
     let name = safe_file_name(if wanted.is_empty() { &default } else { wanted });
     let dir = c.app.config.downloads_dir();
     tokio::fs::create_dir_all(&dir).await?;
-    let path = free_path(&dir, &name);
-    let part = Part(path.with_file_name(format!("{name}.{}.part", c.msg.id())));
-
+    let part = Part::new(c, &dir, &name);
     let done = save(c, &media, &part.0, &name, total).await?;
-    tokio::fs::rename(&part.0, &path).await?;
-    c.say(format!("✅ <code>{}</code>\n{}", esc(&path.display().to_string()), fmt_bytes(done))).await
+    let path = part.place(&dir, &name)?;
+    c.say(format!("✅ <code>{}</code>\n{}", esc(&path.display().to_string()), fmt_bytes(done)))
+        .await
 }
 
 /// Downloads to a file and shows the progress. Returns the size.
@@ -179,13 +227,34 @@ pub async fn save(
     Ok(done)
 }
 
+const SCRATCH: &str = ".tmp-";
+
+/// Removes what a crash or a power cut left behind. Only at the start, before anything uses them.
+pub fn sweep(config: &Config) {
+    for dir in [config.data_dir.clone(), config.downloads_dir(), config.data_dir.join("bin")] {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            // The second form is that of versions before 0.16.
+            let ours = name.strip_prefix(SCRATCH).or(name.strip_prefix("tmp-"));
+            let ours = ours.is_some_and(|n| n.chars().all(|c| c.is_ascii_hexdigit() || c == '-'));
+            if ours && e.file_type().is_ok_and(|t| t.is_dir()) {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+    }
+}
+
 /// A folder that disappears again, whatever happens in between.
 pub struct Scratch(pub PathBuf);
 
 impl Scratch {
     pub fn new(c: &Ctx) -> Result<Self> {
-        let name = format!("tmp-{}-{:x}", c.msg.id(), fastrand::u64(..));
-        let dir = c.app.config.data_dir.join(name);
+        Self::inside(&c.app.config.data_dir)
+    }
+
+    /// In a folder other than that of the data, which may be on another disk.
+    pub fn inside(dir: &Path) -> Result<Self> {
+        let dir = dir.join(format!("{SCRATCH}{:016x}", fastrand::u64(..)));
         std::fs::create_dir_all(&dir)?;
         Ok(Self(dir))
     }
@@ -248,8 +317,7 @@ async fn ul(c: &Ctx) -> Result<()> {
     let up = upload(c, path, &name).await?;
     let msg = InputMessage::new().text("");
     let msg = if photo { msg.photo(up) } else { msg.document(up) };
-    c.app.client.send_message(c.chat().await?, msg.reply_to(c.anchor())).await?;
-    c.delete_command().await
+    c.answer(msg).await
 }
 
 /// Uploads a file and shows the progress.
@@ -275,8 +343,7 @@ pub async fn upload(c: &Ctx, path: &Path, name: &str) -> Result<Uploaded> {
 async fn ls(c: &Ctx) -> Result<()> {
     let default = c.app.config.downloads_dir();
     let dir = if c.args.is_empty() { default.as_path() } else { Path::new(&c.args) };
-    let mut rd =
-        tokio::fs::read_dir(dir).await.with_context(|| dir.display().to_string())?;
+    let mut rd = tokio::fs::read_dir(dir).await.with_context(|| dir.display().to_string())?;
     let mut items = vec![];
     while let Some(e) = rd.next_entry().await? {
         let name = e.file_name().to_string_lossy().into_owned();
@@ -311,9 +378,26 @@ mod tests {
         assert_eq!(parse_link("t.me/grup/3/45?single"), name("grup", 45));
         assert_eq!(parse_link("https://t.me/c/123/45"), Some((Place::Channel(123), 45)));
         assert_eq!(parse_link("https://t.me/c/123/4/56"), Some((Place::Channel(123), 56)));
-        for bad in ["t.me/durov", "https://t.me/c/123", "https://x.com/a/1", "foto.jpg", "", "t.me/s/a"] {
+        for bad in
+            ["t.me/durov", "https://t.me/c/123", "https://x.com/a/1", "foto.jpg", "", "t.me/s/a"]
+        {
             assert_eq!(parse_link(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn leftovers_are_swept() {
+        let d = tempfile::tempdir().unwrap();
+        let mut config: Config = toml::from_str("api_id = 1\napi_hash = 'x'").unwrap();
+        config.data_dir = d.path().into();
+        let left = Scratch::inside(&config.downloads_dir()).unwrap();
+        for n in ["tmp-12-ab", ".tmp-ff", "tmp-foto", "scripts"] {
+            std::fs::create_dir(d.path().join(n)).unwrap();
+        }
+        sweep(&config);
+        assert!(!left.0.exists() && !d.path().join("tmp-12-ab").exists());
+        assert!(!d.path().join(".tmp-ff").exists());
+        assert!(d.path().join("tmp-foto").exists() && d.path().join("scripts").exists());
     }
 
     #[test]

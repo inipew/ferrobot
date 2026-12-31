@@ -4,8 +4,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use grammers_client::media::Media;
 
-use super::files::{PROGRESS_EVERY, Part, free_path, progress};
-use super::stickers::fetch;
+use super::files::{PROGRESS_EVERY, Part, fetch, progress};
 use crate::cmd;
 use crate::ctx::{Ctx, split_first};
 use crate::plugin::{Command, Plugin};
@@ -27,9 +26,27 @@ impl Plugin for Internet {
     }
     fn commands(&self) -> Vec<Command> {
         vec![
-            cmd!(Sudo, ["cuaca", "weather"], "<kota>", "Cuaca sekarang dan tiga hari ke depan", weather),
-            cmd!(Sudo, ["wiki"], "[bahasa] <judul>", "Ringkasan artikel Wikipedia, misalnya: wiki en rust", wiki),
-            cmd!(Sudo, ["kurs"], "[jumlah] <dari> [ke]", "Konversi mata uang, misalnya: kurs 100 usd idr", currency),
+            cmd!(
+                Sudo,
+                ["cuaca", "weather"],
+                "<kota>",
+                "Cuaca sekarang dan tiga hari ke depan",
+                weather
+            ),
+            cmd!(
+                Sudo,
+                ["wiki"],
+                "[bahasa] <judul>",
+                "Ringkasan artikel Wikipedia, misalnya: wiki en rust",
+                wiki
+            ),
+            cmd!(
+                Sudo,
+                ["kurs"],
+                "[jumlah] <dari> [ke]",
+                "Konversi mata uang, misalnya: kurs 100 usd idr",
+                currency
+            ),
             cmd!(
                 Owner,
                 ["paste"],
@@ -37,7 +54,13 @@ impl Plugin for Internet {
                 "Unggah teks atau file teks yang di-reply ke paste.rs. Siapa pun yang punya link bisa membacanya",
                 paste
             ),
-            cmd!(Owner, ["web"], "<url> [nama]", "Unduh file dari web ke folder downloads", download),
+            cmd!(
+                Owner,
+                ["web"],
+                "<url> [nama]",
+                "Unduh file dari web ke folder downloads",
+                download
+            ),
         ]
     }
 }
@@ -87,20 +110,29 @@ async fn weather(c: &Ctx) -> Result<()> {
     let v = web.json("https://api.open-meteo.com/v1/forecast", &query).await?;
 
     let part = |k: &str| place[k].as_str().filter(|s| !s.is_empty());
-    let mut names: Vec<&str> = [part("name"), part("admin1"), part("country")].into_iter().flatten().collect();
+    let mut names: Vec<&str> =
+        [part("name"), part("admin1"), part("country")].into_iter().flatten().collect();
     names.dedup();
     let now = &v["current"];
     let n = |x: &serde_json::Value| x.as_f64().map_or("?".into(), |n| format!("{n:.0}"));
     let mut text = Text::new()
         .title(names.join(", "))
         .line(sky(now["weather_code"].as_i64().unwrap_or(-1)))
-        .field("Suhu", format!("{}°C, terasa {}°C", n(&now["temperature_2m"]), n(&now["apparent_temperature"])))
+        .field(
+            "Suhu",
+            format!(
+                "{}°C, terasa {}°C",
+                n(&now["temperature_2m"]),
+                n(&now["apparent_temperature"])
+            ),
+        )
         .field("Kelembapan", format!("{}%", n(&now["relative_humidity_2m"])))
         .field("Angin", format!("{} km/jam", n(&now["wind_speed_10m"])))
         .blank();
     let day = &v["daily"];
     for i in 1..4 {
-        let Some(d) = day["time"][i].as_str().and_then(|s| s.parse::<jiff::civil::Date>().ok()) else {
+        let Some(d) = day["time"][i].as_str().and_then(|s| s.parse::<jiff::civil::Date>().ok())
+        else {
             break;
         };
         text = text.line(format!(
@@ -139,11 +171,15 @@ async fn wiki(c: &Ctx) -> Result<()> {
         ("formatversion", "2"),
     ];
     let v = c.app.web.json(&format!("https://{lang}.wikipedia.org/w/api.php"), &query).await?;
-    let page = v["query"]["pages"].get(0).with_context(|| format!("tidak ada artikel tentang {title}"))?;
+    let page =
+        v["query"]["pages"].get(0).with_context(|| format!("tidak ada artikel tentang {title}"))?;
     let extract = page["extract"].as_str().unwrap_or_default().trim();
-    let text = Text::new()
-        .title(page["title"].as_str().unwrap_or(title))
-        .line(if extract.is_empty() { "(tanpa ringkasan)".into() } else { truncate(extract, 1200) });
+    let text =
+        Text::new().title(page["title"].as_str().unwrap_or(title)).line(if extract.is_empty() {
+            "(tanpa ringkasan)".into()
+        } else {
+            truncate(extract, 1200)
+        });
     let mut view = View::new(text);
     if let Some(url) = page["fullurl"].as_str() {
         view = view.keys(Keyboard::new().row([Button::url("📖 Baca selengkapnya", url)]));
@@ -200,7 +236,10 @@ async fn currency(c: &Ctx) -> Result<()> {
     let text = Text::new()
         .title(format!("💱 {} {from} = {} {to}", money(n), money(n * rate)))
         .line(format!("1 {from} = {} {to}", money(rate)))
-        .hint(format!("Kurs referensi {} dari Frankfurter, bukan kurs jual beli bank.", v["date"].as_str().unwrap_or("")));
+        .hint(format!(
+            "Kurs referensi {} dari Frankfurter, bukan kurs jual beli bank.",
+            v["date"].as_str().unwrap_or("")
+        ));
     c.show(text).await
 }
 
@@ -211,7 +250,9 @@ async fn paste(c: &Ctx) -> Result<()> {
                 if d.size().is_none_or(|s| s > MAX_PASTE) {
                     bail!("file terlalu besar, maksimal 1 MB");
                 }
-                String::from_utf8(fetch(c, &d, MAX_PASTE).await?).ok().context("itu bukan file teks")?
+                String::from_utf8(fetch(c, &d, MAX_PASTE).await?)
+                    .ok()
+                    .context("itu bukan file teks")?
             }
             _ => r.text().to_string(),
         },
@@ -262,10 +303,9 @@ async fn download(c: &Ctx) -> Result<()> {
     let name = if wanted.is_empty() { name_from(&parsed) } else { safe_file_name(wanted) };
     let dir = c.app.config.downloads_dir();
     tokio::fs::create_dir_all(&dir).await?;
-    let path = free_path(&dir, &name);
     c.say(format!("⬇️ {}", esc(&name))).await?;
     let r = c.app.web.get(url).await?;
-    let part = Part(path.with_file_name(format!("{name}.{}.part", c.msg.id())));
+    let part = Part::new(c, &dir, &name);
     let (start, mut shown) = (Instant::now(), Instant::now());
     let file: &Path = &part.0;
     let done = c
@@ -284,7 +324,7 @@ async fn download(c: &Ctx) -> Result<()> {
             }
         })
         .await?;
-    tokio::fs::rename(&part.0, &path).await?;
+    let path = part.place(&dir, &name)?;
     let shown = path.display().to_string();
     c.say(format!(
         "✅ <code>{}</code>\n{}\nKirim ke sini: <code>{}ul {}</code>",

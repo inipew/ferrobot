@@ -3,9 +3,9 @@
 //! Limits: one side exactly 512 px and the other at most that. Static: WebP. Video: WebM with
 //! VP9, no sound, up to 3 seconds, 30 FPS and 256 KB.
 
+use crate::process;
 use std::io::Cursor;
 use std::path::Path;
-use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -93,8 +93,8 @@ pub fn to_png(bytes: &[u8]) -> Result<Vec<u8>> {
 pub async fn video_sticker(input: &Path, dir: &Path) -> Result<Sticker> {
     let out = dir.join("sticker.webm");
     for kbps in ["500", "300", "160"] {
-        let run = Command::new("ffmpeg")
-            .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-t", "2.95"])
+        let mut run = Command::new("ffmpeg");
+        run.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-t", "2.95"])
             // The file comes from a stranger: a playlist in it must not reach the network.
             .args(["-protocol_whitelist", "file", "-i"])
             .arg(input)
@@ -102,22 +102,10 @@ pub async fn video_sticker(input: &Path, dir: &Path) -> Result<Sticker> {
             .args(["-vf", "scale=512:512:force_original_aspect_ratio=decrease:flags=lanczos,fps=30,format=yuva420p"])
             .args(["-c:v", "libvpx-vp9", "-deadline", "good", "-cpu-used", "4", "-crf", "34"])
             .args(["-b:v", &format!("{kbps}k"), "-maxrate", &format!("{kbps}k"), "-bufsize", &format!("{kbps}k")])
-            .arg(&out)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .output();
-        let done = match tokio::time::timeout(Duration::from_secs(120), run).await {
-            Err(_) => bail!("ffmpeg terlalu lama"),
-            Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {
-                bail!("sticker video dari video/GIF butuh ffmpeg, dan itu belum terpasang di sini. Coba deps pasang")
-            }
-            Ok(r) => r?,
-        };
+            .arg(&out);
+        let done = process::run(&mut run, Duration::from_secs(120)).await?;
         if !done.status.success() {
-            let err = String::from_utf8_lossy(&done.stderr);
-            bail!("ffmpeg gagal: {}", err.lines().last().unwrap_or("tanpa pesan"));
+            bail!("ffmpeg gagal: {}", process::last_line(&done.stderr));
         }
         if tokio::fs::metadata(&out).await?.len() <= MAX_VIDEO {
             // The exact size only matters for the preview; clients read it from the file.
@@ -148,8 +136,9 @@ mod tests {
 
     #[test]
     fn keeps_transparency_and_upscales() {
-        let s = static_sticker(&png(64, 32, |x, _| Rgba([255, 0, 0, if x < 32 { 0 } else { 255 }])))
-            .unwrap();
+        let s =
+            static_sticker(&png(64, 32, |x, _| Rgba([255, 0, 0, if x < 32 { 0 } else { 255 }])))
+                .unwrap();
         assert_eq!((s.width, s.height), (512, 256));
         let img = image::load_from_memory_with_format(&s.bytes, image::ImageFormat::WebP).unwrap();
         let img = img.to_rgba8();
@@ -190,7 +179,14 @@ mod tests {
         let s = video_sticker(&src, d.path()).await.unwrap();
         assert!(s.bytes.len() as u64 <= MAX_VIDEO);
         let probe = std::process::Command::new("ffprobe")
-            .args(["-v", "error", "-show_entries", "stream=codec_name,width,height,r_frame_rate:format=duration", "-of", "csv=p=0"])
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "stream=codec_name,width,height,r_frame_rate:format=duration",
+                "-of",
+                "csv=p=0",
+            ])
             .arg(d.path().join("sticker.webm"))
             .output()
             .unwrap();

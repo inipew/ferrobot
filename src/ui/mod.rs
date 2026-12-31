@@ -19,8 +19,8 @@ mod markdown;
 mod text;
 
 pub use entities::to_html;
-pub use markdown::from_markdown;
 pub use keys::{Button, CLOSE, Keyboard};
+pub use markdown::from_markdown;
 pub use text::{Html, Text, b, code, i, link, plain, raw, truncate};
 
 /// A message with optional buttons.
@@ -88,8 +88,9 @@ mod tests {
 
     #[test]
     fn views_degrade_to_text() {
-        let v = View::new(Text::new().line("hai"))
-            .keys(Keyboard::new().row([Button::url("Situs", "https://a.b"), Button::call("X", "r", "")]));
+        let v = View::new(Text::new().line("hai")).keys(
+            Keyboard::new().row([Button::url("Situs", "https://a.b"), Button::call("X", "r", "")]),
+        );
         assert_eq!(v.as_text(), "hai\n\n🔗 <a href=\"https://a.b\">Situs</a>");
         let v = v.without_buttons(Text::new().line("lengkap"));
         assert!(v.as_text().starts_with("lengkap"));

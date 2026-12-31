@@ -113,10 +113,14 @@ fn card(app: &App, m: &Message, user: Option<&User>, mine: Option<&Message>) -> 
     let id = m.peer_id();
     let url = |label: &str, to: Option<String>| to.map(|u| Button::url(label, u));
     let keys = Keyboard::new()
-        .row([
-            url("💬 Buka pesan", address(m, m.id())),
-            url("↩️ Pesanmu", mine.and_then(|r| address(m, r.id()))),
-        ].into_iter().flatten())
+        .row(
+            [
+                url("💬 Buka pesan", address(m, m.id())),
+                url("↩️ Pesanmu", mine.and_then(|r| address(m, r.id()))),
+            ]
+            .into_iter()
+            .flatten(),
+        )
         .row(url("👤 Profil", username.map(|n| format!("https://t.me/{n}"))))
         .row([
             Button::call("✓ Tandai dibaca", "tag", format!("read {id} {}", m.id())),
@@ -135,8 +139,7 @@ async fn press(p: &Press) -> Result<Answer> {
             let peer = p.app.known_peer(id).await?;
             let max_id = message.parse()?;
             if id.kind() == PeerKind::Channel {
-                let request =
-                    tl::functions::channels::ReadHistory { channel: peer.into(), max_id };
+                let request = tl::functions::channels::ReadHistory { channel: peer.into(), max_id };
                 p.app.client.invoke(&request).await?;
             } else {
                 let request = tl::functions::messages::ReadHistory { peer: peer.into(), max_id };

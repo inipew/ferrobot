@@ -1,23 +1,66 @@
 name: build
 on:
   push:
-    branches: ["**"]
+    branches: [main]
+    paths-ignore: ["**.md"]
   pull_request:
+    paths-ignore: ["**.md"]
+  # By hand: builds the programs too, whatever the version.
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+env:
+  CARGO_INCREMENTAL: 0
+  # Nobody debugs these builds, and without this they compile and are cached faster.
+  CARGO_PROFILE_DEV_DEBUG: 0
+
 jobs:
-  test:
+  # Programs are only built when Cargo.toml has a version that is not released yet.
+  plan:
     runs-on: ubuntu-latest
+    outputs:
+      new: ${{ steps.version.outputs.new }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        run: |
+          version="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          if gh release view "$version" > /dev/null 2>&1; then new=false; else new=true; fi
+          echo "$version, new: $new"
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+
+  check:
+    strategy:
+      matrix:
+        include:
+          - { name: clippy, run: "cargo clippy --locked --all-targets -- -D warnings" }
+          - { name: test, run: "cargo test --locked" }
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    # A newer push makes the older run pointless.
+    concurrency:
+      group: ${{ matrix.name }}-${{ github.ref }}
+      cancel-in-progress: true
+    env:
+      # The tests mostly wait, for timers and the fake server, so many can run side by side.
+      RUST_TEST_THREADS: 16
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: ${{ matrix.run }}
 
+  # At the same time as the checks; `publish` waits for both.
   release:
-    needs: test
+    needs: plan
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && needs.plan.outputs.new == 'true')
     strategy:
       matrix:
         include:
@@ -25,12 +68,15 @@ jobs:
           - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
           - { target: aarch64-linux-android, os: ubuntu-latest }
     runs-on: ${{ matrix.os }}
+    concurrency:
+      group: ${{ matrix.target }}-${{ github.ref }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }} && rustup default stable
       # `ring`, used for HTTPS, is the only crate with C and assembly.
       - if: contains(matrix.target, 'musl')
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
       - if: matrix.target == 'aarch64-linux-android'
         run: |
           bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
@@ -39,6 +85,10 @@ jobs:
             echo "CC_aarch64_linux_android=$bin/aarch64-linux-android29-clang"
             echo "AR_aarch64_linux_android=$bin/llvm-ar"
           } >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --locked --release --target ${{ matrix.target }}
       - run: cp target/${{ matrix.target }}/release/ferrobot ferrobot-${{ matrix.target }}
       # `.update` relies on this answer.
@@ -49,13 +99,14 @@ jobs:
           name: ferrobot-${{ matrix.target }}
           path: ferrobot-${{ matrix.target }}
 
-  # A new version in Cargo.toml on the default branch becomes a release, which `.update` installs.
+  # A new version in Cargo.toml on the main branch becomes a release, which `.update` installs.
   publish:
-    needs: release
-    if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+    needs: [plan, check, release]
+    if: github.ref == 'refs/heads/main' && needs.plan.outputs.new == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    # Never cancelled halfway.
     concurrency: publish
     env:
       GH_TOKEN: ${{ github.token }}

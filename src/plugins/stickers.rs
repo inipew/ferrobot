@@ -1,14 +1,12 @@
-use std::io::Cursor;
-
 use anyhow::{Context, Result, bail};
-use grammers_client::media::{Document, Downloadable, Media, Uploaded};
+use grammers_client::media::{Document, Media, Uploaded};
 use grammers_client::message::InputMessage;
 use grammers_client::{InvocationError, tl};
 use grammers_session::types::PeerId;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
-use super::files::Scratch;
+use super::files::{Scratch, fetch, put};
 use crate::app::App;
 use crate::cmd;
 use crate::ctx::Ctx;
@@ -104,33 +102,23 @@ fn by_name(short_name: &str) -> tl::enums::InputStickerSet {
 
 /// The first word that looks like emoji: symbols outside ASCII, no letters.
 fn emoji_in(args: &str) -> Option<&str> {
-    args.split_whitespace()
-        .find(|w| !w.is_ascii() && !w.chars().any(char::is_alphabetic))
-}
-
-pub async fn fetch<D: Downloadable>(c: &Ctx, media: &D, max: usize) -> Result<Vec<u8>> {
-    let mut out = vec![];
-    let mut it = c.app.client.iter_download(media);
-    while let Some(chunk) = it.next().await? {
-        out.extend(chunk);
-        if out.len() > max {
-            bail!("file terlalu besar, maksimal {} MB", max / 1024 / 1024);
-        }
-    }
-    Ok(out)
+    args.split_whitespace().find(|w| !w.is_ascii() && !w.chars().any(char::is_alphabetic))
 }
 
 pub async fn convert_image(bytes: Vec<u8>) -> Result<Sticker> {
     tokio::task::spawn_blocking(move || imaging::static_sticker(&bytes)).await?
 }
 
+fn file_name(mime: &str) -> &'static str {
+    match mime {
+        "video/webm" => "sticker.webm",
+        "application/x-tgsticker" => "sticker.tgs",
+        _ => "sticker.webp",
+    }
+}
+
 /// An uploaded file as a sticker.
 pub fn sticker_media(up: Uploaded, s: &Sticker, mime: &str, emoji: &str) -> tl::enums::InputMedia {
-    let ext = match mime {
-        "video/webm" => "webm",
-        "application/x-tgsticker" => "tgs",
-        _ => "webp",
-    };
     let attributes = vec![
         tl::types::DocumentAttributeImageSize { w: s.width as i32, h: s.height as i32 }.into(),
         tl::types::DocumentAttributeSticker {
@@ -140,7 +128,7 @@ pub fn sticker_media(up: Uploaded, s: &Sticker, mime: &str, emoji: &str) -> tl::
             mask_coords: None,
         }
         .into(),
-        tl::types::DocumentAttributeFilename { file_name: format!("sticker.{ext}") }.into(),
+        tl::types::DocumentAttributeFilename { file_name: file_name(mime).into() }.into(),
     ];
     tl::types::InputMediaUploadedDocument {
         nosound_video: false,
@@ -160,19 +148,8 @@ pub fn sticker_media(up: Uploaded, s: &Sticker, mime: &str, emoji: &str) -> tl::
 
 /// Uploads a file as a sticker document that a pack can refer to.
 async fn upload(c: &Ctx, s: Sticker, mime: &str, emoji: &str) -> Result<tl::enums::InputDocument> {
-    let ext = match mime {
-        "video/webm" => "webm",
-        "application/x-tgsticker" => "tgs",
-        _ => "webp",
-    };
-    let client = &c.app.client;
-    let up = client
-        .upload_stream(&mut Cursor::new(&s.bytes), s.bytes.len(), format!("sticker.{ext}"))
-        .await?;
-    let me = c.app.me.peer;
-    let done = client
-        .upload_media(me, sticker_media(up, &s, mime, emoji))
-        .await?;
+    let up = put(c, &s.bytes, file_name(mime)).await?;
+    let done = c.app.client.upload_media(c.app.me.peer, sticker_media(up, &s, mime, emoji)).await?;
     match done {
         Some(Media::Sticker(s)) => Ok(s.document.to_raw_input_document()),
         Some(Media::Document(d)) => Ok(d.to_raw_input_document()),
@@ -492,7 +469,10 @@ async fn pack(c: &Ctx) -> Result<()> {
         .field("Sedang diisi", cur.full_title(&c.app.me.name))
         .items(packs)
         .when(cur.packs.is_empty(), |t| {
-            t.hint(format!("Belum ada isinya. Reply ke sticker atau foto: {}kang", c.app.config.prefix))
+            t.hint(format!(
+                "Belum ada isinya. Reply ke sticker atau foto: {}kang",
+                c.app.config.prefix
+            ))
         });
     c.show(text).await
 }
@@ -505,14 +485,8 @@ async fn getsticker(c: &Ctx) -> Result<()> {
         Some("application/x-tgsticker") => (bytes, "sticker.tgs"),
         _ => (tokio::task::spawn_blocking(move || imaging::to_png(&bytes)).await??, "sticker.png"),
     };
-    let up = c
-        .app
-        .client
-        .upload_stream(&mut Cursor::new(&bytes), bytes.len(), name.into())
-        .await?;
-    let msg = InputMessage::new().text("").file(up).reply_to(c.anchor());
-    c.app.client.send_message(c.chat().await?, msg).await?;
-    c.delete_command().await
+    let up = put(c, &bytes, name).await?;
+    c.answer(InputMessage::new().text("").file(up)).await
 }
 
 #[cfg(test)]

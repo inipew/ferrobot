@@ -104,8 +104,7 @@ impl Plugin for NightMode {
             }
             info!("night mode: {} {key}", if night { "menutup" } else { "membuka" });
             let was_closed = n.before.is_some();
-            let done =
-                if night { close(app, &mut n).await } else { open(app, &mut n).await };
+            let done = if night { close(app, &mut n).await } else { open(app, &mut n).await };
             // Only a change of permissions that did not happen needs a retry; a greeting that
             // could not be sent does not.
             let failed = n.before.is_some() == was_closed;
@@ -136,8 +135,11 @@ async fn nightmode(c: &Ctx) -> Result<()> {
     let old = c.app.store.get::<Night>(NS, &key);
     if c.args == "off" {
         if let Some(mut n) = old {
-            open(&c.app, &mut n).await?;
+            // Removed first: without the right to open the group it could never be switched off.
             c.app.store.remove(NS, &key)?;
+            open(&c.app, &mut n)
+                .await
+                .context("night mode dimatikan, tapi izin grup tidak bisa dikembalikan")?;
         }
         return c.say("☀️ Night mode dimatikan").await;
     }

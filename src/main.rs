@@ -4,18 +4,19 @@ mod botchat;
 mod config;
 mod ctx;
 mod dispatch;
-mod draw;
-mod github;
-mod groups;
 #[cfg(test)]
 mod dispatch_tests;
+mod draw;
 #[cfg(test)]
 mod e2e_tests;
+mod github;
+mod groups;
 mod imaging;
 mod login;
 mod logs;
 mod plugin;
 mod plugins;
+mod process;
 mod script;
 mod session;
 mod store;
@@ -111,6 +112,7 @@ fn start(mode: Mode, path: &std::path::Path) -> Result<Control> {
     let config = Config::load(path)?;
     std::fs::create_dir_all(&config.data_dir)
         .with_context(|| format!("cannot create {}", config.data_dir.display()))?;
+    plugins::files::sweep(&config);
     // SAFETY: the only other thread by now is the one of `update::begin`, which sleeps.
     unsafe { plugins::deps::add_to_path(&config.data_dir) };
 
@@ -160,8 +162,7 @@ async fn connected(
     updates: mpsc::Receiver<grammers_session::updates::UpdatesLike>,
 ) -> Result<Control> {
     info!("Menghubungi Telegram…");
-    let authorized =
-        client.is_authorized().await.context("tidak bisa terhubung ke Telegram")?;
+    let authorized = client.is_authorized().await.context("tidak bisa terhubung ke Telegram")?;
 
     if mode == Mode::Logout {
         if authorized {
@@ -236,19 +237,23 @@ async fn connected(
     });
     let mut terminate = std::pin::pin!(terminated());
 
-    let outcome = loop {
+    let outcome: Result<Control> = loop {
         tokio::select! {
-            _ = &mut terminate => break Control::Shutdown,
+            _ = &mut terminate => break Ok(Control::Shutdown),
             _ = &mut prove, if !proven => {
                 proven = true;
                 let app = app.clone();
                 tasks.spawn(async move { announce_restart(&app).await });
             }
-            Some(c) = commands.recv() => break c,
+            Some(c) = commands.recv() => break Ok(c),
             _ = flush.tick() => {
-                if let Err(e) = session.flush() {
-                    error!("{e}");
-                }
+                let session = session.clone();
+                // Off this loop, which feeds everything else.
+                tokio::task::spawn_blocking(move || {
+                    if let Err(e) = session.flush_due() {
+                        error!("{e}");
+                    }
+                });
             }
             Some(done) = tasks.join_next(), if !tasks.is_empty() => {
                 if let Err(e) = done {
@@ -260,9 +265,9 @@ async fn connected(
                     tasks.spawn(dispatch::on_update(app.clone(), u));
                 }
                 Err(InvocationError::Rpc(e)) if e.code == 401 => {
-                    bail!("sesi sudah tidak berlaku ({}). Jalankan `ferrobot login`", e.name)
+                    break Err(anyhow!("sesi sudah tidak berlaku ({}). Jalankan `ferrobot login`", e.name));
                 }
-                Err(InvocationError::Dropped(why)) => bail!("koneksi berhenti: {why}"),
+                Err(InvocationError::Dropped(why)) => break Err(anyhow!("koneksi berhenti: {why}")),
                 Err(e) => {
                     warn!("gagal mengambil update, coba lagi: {e}");
                     tokio::time::sleep(Duration::from_secs(5)).await;
@@ -278,8 +283,13 @@ async fn connected(
     if let Some(bot) = app.assistant.get() {
         bot.stop();
     }
-    stream.sync_update_state().await.map_err(|e| anyhow!("{e}"))?;
-    Ok(outcome)
+    // Explicitly, and after an error too: a task that is still ending could keep the store from
+    // being dropped.
+    app.store.flush()?;
+    if outcome.is_ok() {
+        stream.sync_update_state().await.map_err(|e| anyhow!("{e}"))?;
+    }
+    outcome
 }
 
 /// Says that the bot is back, where it was told to restart.

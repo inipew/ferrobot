@@ -2,17 +2,18 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use grammers_client::media::{Attribute, Media};
 use grammers_client::message::InputMessage;
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command as Process;
 
-use super::files::{Scratch, describe, protected, save, upload};
+use super::files::{Scratch, describe, may_save, save, upload};
 use crate::cmd;
 use crate::ctx::{Ctx, split_first};
 use crate::plugin::{Command, Plugin};
+use crate::process;
 use crate::ui::Text;
 use crate::util::{fmt_bytes, fmt_duration, safe_file_name};
 
@@ -30,7 +31,13 @@ impl Plugin for Clips {
     }
     fn commands(&self) -> Vec<Command> {
         vec![
-            cmd!(Owner, ["trim"], "<mulai> <selesai>", "Potong video atau audio, misalnya: trim 0:10 1:25", trim),
+            cmd!(
+                Owner,
+                ["trim"],
+                "<mulai> <selesai>",
+                "Potong video atau audio, misalnya: trim 0:10 1:25",
+                trim
+            ),
             cmd!(
                 Owner,
                 ["compress"],
@@ -42,7 +49,13 @@ impl Plugin for Clips {
             cmd!(Owner, ["voice"], "", "Jadikan audio atau video pesan suara", voice),
             cmd!(Owner, ["gif"], "", "Jadikan video GIF tanpa suara, maksimal 30 detik", gif),
             cmd!(Owner, ["bulat"], "", "Jadikan video pesan video bulat, maksimal 60 detik", round),
-            cmd!(Owner, ["frame"], "[waktu]", "Ambil satu gambar dari video, misalnya: frame 0:05", frame),
+            cmd!(
+                Owner,
+                ["frame"],
+                "[waktu]",
+                "Ambil satu gambar dari video, misalnya: frame 0:05",
+                frame
+            ),
             cmd!(Owner, ["mediainfo"], "", "Detail teknis file media", mediainfo),
         ]
     }
@@ -99,25 +112,12 @@ fn read_probe(v: &Value) -> Probe {
     }
 }
 
-fn missing(tool: &str, e: std::io::Error) -> anyhow::Error {
-    match e.kind() {
-        std::io::ErrorKind::NotFound => anyhow!("{tool} belum terpasang di mesin bot, coba deps pasang"),
-        _ => e.into(),
-    }
-}
-
 async fn probe(path: &Path) -> Result<Probe> {
-    let run = Process::new("ffprobe")
-        .args(["-v", "error", "-protocol_whitelist", "file", "-of", "json"])
+    let mut p = Process::new("ffprobe");
+    p.args(["-v", "error", "-protocol_whitelist", "file", "-of", "json"])
         .args(["-show_format", "-show_streams"])
-        .arg(path)
-        .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .output();
-    let out = tokio::time::timeout(Duration::from_secs(60), run)
-        .await
-        .context("ffprobe terlalu lama")?
-        .map_err(|e| missing("ffprobe", e))?;
+        .arg(path);
+    let out = process::run(&mut p, Duration::from_secs(60)).await?;
     if !out.status.success() {
         bail!("file itu bukan media yang bisa dibaca");
     }
@@ -148,16 +148,9 @@ async fn convert(
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
-        .map_err(|e| missing("ffmpeg", e))?;
+        .map_err(|e| process::explain(Path::new("ffmpeg"), e))?;
     let mut lines = BufReader::new(child.stdout.take().context("stdout")?).lines();
-    let mut stderr = child.stderr.take().context("stderr")?;
-    // Read all the time, or a talkative ffmpeg would block on a full pipe.
-    let errors = tokio::spawn(async move {
-        let mut buf = vec![];
-        let _ = (&mut stderr).take(64 * 1024).read_to_end(&mut buf).await;
-        let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
-        String::from_utf8_lossy(&buf).into_owned()
-    });
+    let errors = process::collect(child.stderr.take().context("stderr")?);
     let work = async {
         let mut shown = Instant::now();
         while let Some(line) = lines.next_line().await? {
@@ -175,8 +168,7 @@ async fn convert(
     };
     let status = tokio::time::timeout(MAX_RUN, work).await.context("ffmpeg terlalu lama")??;
     if !status.success() {
-        let e = errors.await.unwrap_or_default();
-        bail!("ffmpeg gagal: {}", e.lines().last().unwrap_or("tanpa pesan"));
+        bail!("ffmpeg gagal: {}", process::last_line(&errors.await.unwrap_or_default()));
     }
     Ok(())
 }
@@ -191,9 +183,7 @@ struct Input {
 
 async fn load(c: &Ctx) -> Result<Input> {
     let m = c.need_reply().await?;
-    if protected(&m) && !c.app.is_mine(&m) {
-        bail!("pemilik chat itu melarang menyimpan konten");
-    }
+    may_save(&c.app, &m)?;
     let media = match m.media() {
         Some(x @ (Media::Document(_) | Media::Sticker(_))) => x,
         _ => bail!("reply ke video atau audio"),
@@ -255,12 +245,7 @@ pub async fn send_video(
     if made.is_ok() {
         msg = msg.thumbnail(c.app.client.upload_file(&thumb).await?);
     }
-    finish(c, msg).await
-}
-
-async fn finish(c: &Ctx, msg: InputMessage) -> Result<()> {
-    c.app.client.send_message(c.chat().await?, msg.reply_to(c.anchor())).await?;
-    c.delete_command().await
+    c.answer(msg).await
 }
 
 async fn trim(c: &Ctx) -> Result<()> {
@@ -298,7 +283,7 @@ async fn send_mp3(c: &Ctx, i: &Input, before: &[&str], length: f64) -> Result<()
         performer: None,
     };
     let msg = InputMessage::new().text("").document(up).mime_type("audio/mpeg").attribute(sound);
-    finish(c, msg).await
+    c.answer(msg).await
 }
 
 async fn compress(c: &Ctx) -> Result<()> {
@@ -317,7 +302,8 @@ async fn compress(c: &Ctx) -> Result<()> {
     );
     let after = [&VIDEO[..], &["-crf", crf, "-c:a", "aac", "-b:a", "96k", "-vf", &scale]].concat();
     convert(c, &[], &i.path, &after, &out, i.info.duration).await?;
-    let (old, new) = (tokio::fs::metadata(&i.path).await?.len(), tokio::fs::metadata(&out).await?.len());
+    let (old, new) =
+        (tokio::fs::metadata(&i.path).await?.len(), tokio::fs::metadata(&out).await?.len());
     if new >= old {
         bail!("video itu sudah padat: hasilnya {} dari {}", fmt_bytes(new), fmt_bytes(old));
     }
@@ -353,7 +339,7 @@ async fn send_voice_of(c: &Ctx, dir: &Path, input: &Path, length: f64) -> Result
         .document(up)
         .mime_type("audio/ogg")
         .attribute(Attribute::Voice { duration, waveform: None });
-    finish(c, msg).await
+    c.answer(msg).await
 }
 
 async fn gif(c: &Ctx) -> Result<()> {
@@ -394,7 +380,7 @@ async fn frame(c: &Ctx) -> Result<()> {
         bail!("tidak ada gambar di waktu itu");
     }
     let up = upload(c, &out, "frame.png").await?;
-    finish(c, InputMessage::new().text("").photo(up)).await
+    c.answer(InputMessage::new().text("").photo(up)).await
 }
 
 async fn mediainfo(c: &Ctx) -> Result<()> {
@@ -411,7 +397,10 @@ async fn mediainfo(c: &Ctx) -> Result<()> {
             .field("Bitrate", format!("{rate:.0} kbps"));
     }
     if let Some((codec, w, h, fps)) = &p.video {
-        text = text.section("Video").field("Codec", codec.as_str()).field("Resolusi", format!("{w}×{h}"));
+        text = text
+            .section("Video")
+            .field("Codec", codec.as_str())
+            .field("Resolusi", format!("{w}×{h}"));
         text = text.when(*fps > 0.0, |t| t.field("FPS", format!("{fps:.2}")));
     }
     if let Some((codec, hz, channels)) = &p.audio {

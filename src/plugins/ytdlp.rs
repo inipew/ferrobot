@@ -3,11 +3,11 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use grammers_client::media::{Attribute, Media};
 use grammers_client::message::InputMessage;
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command as Process;
 
 use super::clips::send_video;
@@ -16,6 +16,7 @@ use super::shell::Group;
 use crate::cmd;
 use crate::ctx::{Ctx, split_first};
 use crate::plugin::{Command, Plugin};
+use crate::process;
 use crate::ui::{Text, link, raw, truncate};
 use crate::util::{esc, fmt_duration, safe_file_name, write_private};
 
@@ -38,7 +39,13 @@ impl Plugin for YtDlp {
                 "Unduh video dari YouTube dan ratusan situs lain, lalu kirim ke sini. Resolusi maksimal 720p kecuali disebut",
                 video
             ),
-            cmd!(Owner, ["song", "lagu"], "<link atau judul>", "Unduh suaranya saja sebagai MP3", song),
+            cmd!(
+                Owner,
+                ["song", "lagu"],
+                "<link atau judul>",
+                "Unduh suaranya saja sebagai MP3",
+                song
+            ),
             cmd!(Owner, ["yts"], "<judul>", "Cari di YouTube", search),
             cmd!(
                 Owner,
@@ -78,13 +85,8 @@ fn base(c: &Ctx) -> Process {
     p
 }
 
-fn missing(e: std::io::Error) -> anyhow::Error {
-    match e.kind() {
-        std::io::ErrorKind::NotFound => {
-            anyhow!("yt-dlp belum terpasang di mesin bot, coba deps pasang")
-        }
-        _ => e.into(),
-    }
+fn missing(c: &Ctx, e: std::io::Error) -> anyhow::Error {
+    process::explain(&c.app.config.ytdlp, e)
 }
 
 /// The part of the error output that helps.
@@ -103,9 +105,9 @@ fn complaint(stderr: &str) -> String {
 /// Returns the new file and how many cookies each site has.
 fn read_cookies(text: &str, all: bool) -> Result<(String, BTreeMap<String, usize>)> {
     let known = |site: &str| {
-        ["youtube.com", "google.com"].iter().any(|d| {
-            site == *d || site.strip_suffix(d).is_some_and(|rest| rest.ends_with('.'))
-        })
+        ["youtube.com", "google.com"]
+            .iter()
+            .any(|d| site == *d || site.strip_suffix(d).is_some_and(|rest| rest.ends_with('.')))
     };
     let (mut out, mut sites) = (String::from("# Netscape HTTP Cookie File\n"), BTreeMap::new());
     let mut any = false;
@@ -128,7 +130,9 @@ fn read_cookies(text: &str, all: bool) -> Result<(String, BTreeMap<String, usize
         bail!("itu bukan cookies.txt format Netscape. Ekspor dengan ekstensi browser, bukan JSON");
     }
     if sites.is_empty() {
-        bail!("tidak ada cookie YouTube atau Google di file itu. Untuk situs lain: ytcookies semua");
+        bail!(
+            "tidak ada cookie YouTube atau Google di file itu. Untuk situs lain: ytcookies semua"
+        );
     }
     Ok((out, sites))
 }
@@ -136,9 +140,7 @@ fn read_cookies(text: &str, all: bool) -> Result<(String, BTreeMap<String, usize
 fn describe_cookies(sites: &BTreeMap<String, usize>) -> Text {
     let list = sites.iter().take(15).map(|(s, n)| format!("{s} ({n})"));
     let more = sites.len().saturating_sub(15);
-    Text::new()
-        .items(list)
-        .when(more > 0, |t| t.line(format!("…dan {more} situs lagi")))
+    Text::new().items(list).when(more > 0, |t| t.line(format!("…dan {more} situs lagi")))
 }
 
 async fn cookies(c: &Ctx) -> Result<()> {
@@ -160,14 +162,15 @@ async fn cookies(c: &Ctx) -> Result<()> {
         };
         let (_, sites) = read_cookies(&text, true)?;
         // Names of sites only, never the cookies.
-        let text = Text::new().title("🍪 Cookies terpasang").line(raw(describe_cookies(&sites).html()));
+        let text =
+            Text::new().title("🍪 Cookies terpasang").line(raw(describe_cookies(&sites).html()));
         return c.show(text).await;
     };
     if !c.app.is_mine(&m) || m.forward_header().is_some() {
         bail!("file cookies harus kiriman kamu sendiri");
     }
     let Some(Media::Document(doc)) = m.media() else { bail!("reply ke file cookies.txt") };
-    let bytes = super::stickers::fetch(c, &doc, 2 * 1024 * 1024).await?;
+    let bytes = super::files::fetch(c, &doc, 2 * 1024 * 1024).await?;
     let (file, sites) = read_cookies(&String::from_utf8_lossy(&bytes), all)?;
     write_private(&jar, file.as_bytes())?;
     // It is a login: the copy in the chat should not stay.
@@ -217,16 +220,10 @@ async fn fetch(c: &Ctx, dir: &Path, what: &str, options: &[&str]) -> Result<Foun
         .arg(dir)
         .args(["-o", "media.%(ext)s", "--", &target(what)])
         .spawn()
-        .map_err(missing)?;
+        .map_err(|e| missing(c, e))?;
     let _group = Group(child.id());
     let mut lines = BufReader::new(child.stdout.take().context("stdout")?).lines();
-    let mut stderr = child.stderr.take().context("stderr")?;
-    let errors = tokio::spawn(async move {
-        let mut buf = vec![];
-        let _ = (&mut stderr).take(64 * 1024).read_to_end(&mut buf).await;
-        let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
-        String::from_utf8_lossy(&buf).into_owned()
-    });
+    let errors = process::collect(child.stderr.take().context("stderr")?);
     let work = async {
         let (start, mut shown, mut found) = (Instant::now(), Instant::now(), None);
         while let Some(line) = lines.next_line().await? {
@@ -244,13 +241,17 @@ async fn fetch(c: &Ctx, dir: &Path, what: &str, options: &[&str]) -> Result<Foun
     let (status, found) =
         tokio::time::timeout(MAX_RUN, work).await.context("unduhan terlalu lama")??;
     if !status.success() {
-        bail!("yt-dlp: {}", complaint(&errors.await.unwrap_or_default()));
+        bail!("yt-dlp: {}", complaint(&String::from_utf8_lossy(&errors.await.unwrap_or_default())));
     }
     // It ends without an error when a file is over the limit.
     let found = found.context("tidak ada yang diunduh; mungkin filenya terlalu besar")?;
     // yt-dlp answers with an absolute path, while `dir` is usually relative or behind a symlink.
-    let (real, inside) = (tokio::fs::canonicalize(&found.path).await, tokio::fs::canonicalize(dir).await?);
-    if !real.with_context(|| format!("file hasil tidak ada: {}", found.path.display()))?.starts_with(&inside) {
+    let (real, inside) =
+        (tokio::fs::canonicalize(&found.path).await, tokio::fs::canonicalize(dir).await?);
+    if !real
+        .with_context(|| format!("file hasil tidak ada: {}", found.path.display()))?
+        .starts_with(&inside)
+    {
         bail!("yt-dlp menyimpan file di luar folder kerjanya: {}", found.path.display());
     }
     Ok(found)
@@ -305,9 +306,7 @@ async fn song(c: &Ctx) -> Result<()> {
         performer: f.by.clone(),
     };
     let msg = InputMessage::new().html(caption(&f)).document(up).mime_type("audio/mpeg");
-    let msg = msg.attribute(sound).reply_to(c.anchor());
-    c.app.client.send_message(c.chat().await?, msg).await?;
-    c.delete_command().await
+    c.answer(msg.attribute(sound)).await
 }
 
 async fn search(c: &Ctx) -> Result<()> {
@@ -315,23 +314,23 @@ async fn search(c: &Ctx) -> Result<()> {
         bail!("pakai: yts <judul>");
     }
     c.say("🔎 Mencari…").await?;
-    let run = base(c)
-        .args(["--flat-playlist", "--print", "%(.{title,uploader,duration,url})j", "--"])
-        .arg(format!("ytsearch6:{}", c.args))
-        .output();
-    let out = tokio::time::timeout(Duration::from_secs(60), run)
-        .await
-        .context("pencarian terlalu lama")?
-        .map_err(missing)?;
+    let mut p = base(c);
+    p.args(["--flat-playlist", "--print", "%(.{title,uploader,duration,url})j", "--"])
+        .arg(format!("ytsearch6:{}", c.args));
+    let out = process::run(&mut p, Duration::from_secs(60)).await?;
     if !out.status.success() {
         bail!("yt-dlp: {}", complaint(&String::from_utf8_lossy(&out.stderr)));
     }
     let mut text = Text::new().title(format!("🔎 {}", truncate(&c.args, 100)));
     let mut n = 0;
-    for v in String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+    for v in String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+    {
         let (Some(title), Some(url)) = (v["title"].as_str(), v["url"].as_str()) else { continue };
         n += 1;
-        let time = v["duration"].as_f64().map(|d| fmt_duration(Duration::from_secs_f64(d.max(0.0))));
+        let time =
+            v["duration"].as_f64().map(|d| fmt_duration(Duration::from_secs_f64(d.max(0.0))));
         let by = v["uploader"].as_str().unwrap_or("?");
         text = text
             .line(raw(format!("{n}. {}", link(truncate(title, 100), url))))
@@ -340,8 +339,11 @@ async fn search(c: &Ctx) -> Result<()> {
     if n == 0 {
         bail!("tidak ada hasil");
     }
-    c.show(text.hint(format!("Unduh: {}yt <link> atau {}song <link>", c.app.config.prefix, c.app.config.prefix)))
-        .await
+    c.show(text.hint(format!(
+        "Unduh: {}yt <link> atau {}song <link>",
+        c.app.config.prefix, c.app.config.prefix
+    )))
+    .await
 }
 
 #[cfg(test)]
@@ -375,7 +377,10 @@ mod tests {
         assert_eq!(read_cookies(&text, true).unwrap().1.len(), 5);
         assert!(read_cookies("[{\"domain\": \"x\"}]", true).is_err());
         assert!(read_cookies(&line("a.b", "x"), false).is_err());
-        assert!(complaint("ERROR: [youtube] x: Sign in to confirm you're not a bot").contains(".ytcookies"));
+        assert!(
+            complaint("ERROR: [youtube] x: Sign in to confirm you're not a bot")
+                .contains(".ytcookies")
+        );
     }
 
     #[test]
@@ -385,7 +390,10 @@ mod tests {
         assert_eq!(read_progress("P 100 NA NA"), Some((100, None)));
         assert_eq!(read_progress("P NA NA NA"), None);
         assert_eq!(read_progress("lain"), None);
-        assert_eq!(complaint("WARNING: a\nERROR: [x] Video unavailable\n"), "[x] Video unavailable");
+        assert_eq!(
+            complaint("WARNING: a\nERROR: [x] Video unavailable\n"),
+            "[x] Video unavailable"
+        );
         assert!(read_info(&serde_json::json!({"title": "a"})).is_none());
     }
 }

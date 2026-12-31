@@ -4,11 +4,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
-use grammers_client::{Client, InvocationError, tl};
 use grammers_client::media::Media;
 use grammers_client::message::{InputMessage, Message};
 use grammers_client::parsers::parse_html_message;
 use grammers_client::peer::{Peer, User};
+use grammers_client::{Client, InvocationError, tl};
 use grammers_session::Session;
 use grammers_session::types::{PeerId, PeerKind, PeerRef};
 use tokio::sync::mpsc;
@@ -22,6 +22,7 @@ use crate::session::FileSession;
 use crate::store::Store;
 use crate::tasks::Tasks;
 use crate::ui::View;
+use crate::util::lock;
 use crate::web::Web;
 
 /// Invisible WORD JOINER put in front of everything the bot sends by itself.
@@ -69,8 +70,8 @@ pub struct App {
     pub assistant: OnceLock<Arc<Assistant>>,
     /// Creating the log chat must happen once only.
     log_turn: tokio::sync::Mutex<()>,
-    /// Last command text run for a message, see `dispatch::edited`.
-    pub ran: Mutex<HashMap<(PeerId, i32), String>>,
+    /// Texts of the last commands and their messages, see `dispatch::edited`.
+    pub ran: Mutex<VecDeque<((PeerId, i32), String)>>,
     /// Messages recently sent by `send`.
     sent: Mutex<VecDeque<(PeerId, i32)>>,
 }
@@ -123,6 +124,14 @@ impl App {
         m.outgoing() || (m.peer_id() == self.me.id && m.forward_header().is_none())
     }
 
+    /// Someone or something with a public name, without the `@`.
+    pub async fn by_username(&self, name: &str) -> Result<(Peer, PeerRef)> {
+        let p = self.client.resolve_username(name).await?;
+        let p = p.with_context(|| format!("@{name} tidak ditemukan"))?;
+        let peer = p.to_ref().await.map_err(|e| anyhow!("{e}"))?;
+        Ok((p, peer.with_context(|| format!("@{name} tidak bisa diakses"))?))
+    }
+
     pub async fn chat_of(&self, m: &Message) -> Result<PeerRef> {
         if let Some(r) = m.peer_ref().await.map_err(|e| anyhow!("{e}"))? {
             return Ok(r);
@@ -147,7 +156,7 @@ impl App {
             self.remember(u.clone());
             return Ok(Some(u.clone()));
         }
-        let known = self.users.lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned();
+        let known = lock(&self.users).get(&id).cloned();
         if let Some((u, at)) = known
             && at.elapsed() < USER_TTL
         {
@@ -165,7 +174,7 @@ impl App {
     }
 
     fn remember(&self, u: User) {
-        let mut users = self.users.lock().unwrap_or_else(|e| e.into_inner());
+        let mut users = lock(&self.users);
         if users.len() > 2000 {
             users.retain(|_, (_, at)| at.elapsed() < USER_TTL);
         }
@@ -241,7 +250,8 @@ impl App {
 
     /// Leaves a note for the owner in the log chat.
     pub async fn log(&self, html: &str) -> Result<()> {
-        self.with_log_chat(|to| async move { self.send(to, None, html, None).await.map(drop) }).await
+        self.with_log_chat(|to| async move { self.send(to, None, html, None).await.map(drop) })
+            .await
     }
 
     /// Like `log`, with buttons.
@@ -325,7 +335,7 @@ impl App {
             out = out.copy_media(m);
         }
         let sent = self.client.send_message(chat, out).await?;
-        let mut recent = self.sent.lock().unwrap_or_else(|e| e.into_inner());
+        let mut recent = lock(&self.sent);
         if recent.len() == 200 {
             recent.pop_front();
         }
@@ -341,7 +351,7 @@ impl App {
             return m.text().starts_with(MARK);
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
-        let recent = self.sent.lock().unwrap_or_else(|e| e.into_inner());
+        let recent = lock(&self.sent);
         recent.contains(&(m.peer_id(), m.id()))
     }
 }

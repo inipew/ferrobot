@@ -165,7 +165,8 @@ Ringkasan AFK, catatan blokir, backup, `.logs`, dan salinan media untuk notes di
 - Akun yang menjalankan bot harus boleh menulis di folder programnya. Untuk service systemd di
   `deploy/`: `chown -R ferrobot: /opt/ferrobot`.
 - Rilis dibuat sendiri oleh GitHub Actions kalau `version` di `Cargo.toml` naik dan masuk ke branch
-  utama. Untuk fork, isi `update_repo` di config.
+  `main`. Push lain hanya menjalankan clippy dan tes; binary bisa juga dibuat manual lewat tombol
+  *Run workflow*. Untuk fork, isi `update_repo` di config.
 - Siapa pun yang bisa push ke repo itu bisa menjalankan program di mesin bot. Jaga akun GitHub-nya
   dengan 2FA.
 
@@ -183,7 +184,8 @@ memasang sekarang juga, dan `.deps auto off` mematikan pemasangan otomatis.
 | Termux sebagai root | tidak ada, karena `pkg` menolak root |
 
 - yt-dlp dan Deno diambil dari rilis GitHub resminya, ffmpeg dari build proyek yt-dlp. Checksum-nya dicek,
-  dan programnya dicoba dulu sebelum dipakai. yt-dlp di `data/bin` diperbarui kalau umurnya lewat 14 hari.
+  dan programnya dicoba dulu sebelum dipakai. yt-dlp di `data/bin` diperbarui begitu ada
+  rilis baru.
 - Service di `deploy/` berjalan sebagai user biasa. Untuk sisanya, jalankan sekali:
   `sudo apt install tesseract-ocr tesseract-ocr-ind poppler-utils espeak-ng`
 
@@ -389,7 +391,8 @@ lewat `App::send`, supaya tidak terbaca sebagai command. Untuk data pengirim pak
 ## Tes
 
 `cargo test` juga menjalankan bot utuh terhadap server Telegram tiruan (`src/testserver.rs`), dengan
-enkripsi MTProto sungguhan lewat koneksi lokal.
+enkripsi MTProto sungguhan lewat koneksi lokal. Tesnya lebih banyak menunggu daripada menghitung, jadi
+`RUST_TEST_THREADS=16 cargo test` jauh lebih cepat.
 
 ## Keamanan
 

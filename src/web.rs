@@ -80,13 +80,7 @@ impl Web {
     /// `query` is encoded here; never paste user input into `url`.
     pub async fn json(&self, url: &str, query: &[(&str, &str)]) -> Result<Value> {
         let r = self.send(self.client.get(self.address(url)?).query(query)).await?;
-        let status = r.status();
-        let body = body(r, LIMIT).await?;
-        let v: Option<Value> = serde_json::from_slice(&body).ok();
-        match v {
-            Some(v) if status.is_success() => Ok(v),
-            v => bail!("server menjawab {status}{}", reason(v.as_ref())),
-        }
+        read_json(r).await
     }
 
     pub async fn post_text(&self, url: &str, text: String) -> Result<(u16, String)> {
@@ -106,23 +100,24 @@ impl Web {
             r = r.bearer_auth(k);
         }
         let r = self.send(r).await?;
-        let status = r.status();
-        let v: Option<Value> = serde_json::from_slice(&body(r, LIMIT).await?).ok();
-        match v {
-            Some(v) if status.is_success() => Ok(v),
-            v => bail!("server menjawab {status}{}", reason(v.as_ref())),
-        }
+        read_json(r).await
     }
 
     /// For scripts: HTTPS to these hosts only, also after a redirect.
-    pub async fn fetch(&self, url: &str, query: &[(String, String)], hosts: &[String]) -> Result<String> {
+    pub async fn fetch(
+        &self,
+        url: &str,
+        query: &[(String, String)],
+        hosts: &[String],
+    ) -> Result<String> {
         let mut next = reqwest::Url::parse(url).context("alamat web tidak valid")?;
         if !query.is_empty() {
             next.query_pairs_mut().extend_pairs(query);
         }
         for _ in 0..4 {
             let host = next.host_str().unwrap_or_default();
-            if next.scheme() != "https" || next.port().is_some() || !hosts.iter().any(|h| h == host) {
+            if next.scheme() != "https" || next.port().is_some() || !hosts.iter().any(|h| h == host)
+            {
                 bail!(
                     "script ini tidak boleh membuka {}://{host}. Yang diizinkan: {}",
                     next.scheme(),
@@ -139,7 +134,10 @@ impl Web {
             }
             let body = body(r, 200 * 1024).await?;
             if !status.is_success() {
-                bail!("server menjawab {status}{}", reason(serde_json::from_slice(&body).ok().as_ref()));
+                bail!(
+                    "server menjawab {status}{}",
+                    reason(serde_json::from_slice(&body).ok().as_ref())
+                );
             }
             return Ok(String::from_utf8_lossy(&body).into_owned());
         }
@@ -183,6 +181,15 @@ fn reason(v: Option<&Value>) -> String {
     let found = [&v["error"]["message"], &v["message"], &v["reason"], &v["error"]];
     let text = found.iter().find_map(|x| x.as_str()).unwrap_or_default();
     if text.is_empty() { String::new() } else { format!(": {}", crate::ui::truncate(text, 300)) }
+}
+
+async fn read_json(r: Response) -> Result<Value> {
+    let status = r.status();
+    let v: Option<Value> = serde_json::from_slice(&body(r, LIMIT).await?).ok();
+    match v {
+        Some(v) if status.is_success() => Ok(v),
+        v => bail!("server menjawab {status}{}", reason(v.as_ref())),
+    }
 }
 
 async fn body(mut r: Response, max: usize) -> Result<Vec<u8>> {

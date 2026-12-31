@@ -1,5 +1,6 @@
 //! Files from GitHub releases, checked against the checksum that GitHub states.
 
+use std::io::BufRead;
 use std::path::Path;
 use std::time::Instant;
 
@@ -98,7 +99,16 @@ pub async fn download(
     let (file, want) = (path.to_path_buf(), from.sha256.clone());
     tokio::task::spawn_blocking(move || {
         let mut hash = Sha256::new();
-        std::io::copy(&mut std::fs::File::open(&file)?, &mut hash)?;
+        let mut input = std::io::BufReader::with_capacity(256 * 1024, std::fs::File::open(&file)?);
+        loop {
+            let chunk = input.fill_buf()?;
+            if chunk.is_empty() {
+                break;
+            }
+            hash.update(chunk);
+            let n = chunk.len();
+            input.consume(n);
+        }
         let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
         if got != want {
             bail!("file yang terunduh tidak cocok dengan checksum-nya");

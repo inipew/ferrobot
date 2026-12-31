@@ -7,6 +7,8 @@ use std::sync::Mutex;
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::{EnvFilter, fmt};
 
+use crate::util::lock;
+
 const KEEP: usize = 500;
 static RECENT: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 
@@ -14,7 +16,7 @@ struct Memory;
 
 impl io::Write for Memory {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let mut lines = RECENT.lock().unwrap_or_else(|e| e.into_inner());
+        let mut lines = lock(&RECENT);
         if lines.len() == KEEP {
             lines.pop_front();
         }
@@ -38,7 +40,7 @@ pub fn init() {
 }
 
 pub fn recent() -> String {
-    RECENT.lock().unwrap_or_else(|e| e.into_inner()).iter().map(String::as_str).collect()
+    lock(&RECENT).iter().map(String::as_str).collect()
 }
 
 #[cfg(test)]

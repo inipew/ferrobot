@@ -23,16 +23,40 @@ impl Plugin for Core {
     }
     fn commands(&self) -> Vec<Command> {
         vec![
-            cmd!(Sudo, ["help"], "[command|plugin]", "Daftar command, isi satu plugin, atau detail satu command", help),
+            cmd!(
+                Sudo,
+                ["help"],
+                "[command|plugin]",
+                "Daftar command, isi satu plugin, atau detail satu command",
+                help
+            ),
             cmd!(Sudo, ["ping"], "", "Ukur latensi MTProto", ping),
             cmd!(Sudo, ["alive"], "", "Status userbot dan mesin", alive),
             cmd!(Owner, ["sudo"], "[add|del]", "Kelola user yang boleh memakai command", sudo),
-            cmd!(Owner, ["alias"], "[nama] [command]", "Buat singkatan, misalnya: alias b ban 1d", alias),
+            cmd!(
+                Owner,
+                ["alias"],
+                "[nama] [command]",
+                "Buat singkatan, misalnya: alias b ban 1d",
+                alias
+            ),
             cmd!(Owner, ["unalias"], "<nama>", "Hapus singkatan", unalias),
             cmd!(Owner, ["tasks"], "", "Command yang sedang berjalan", tasks),
-            cmd!(Owner, ["cancel"], "[nomor|semua]", "Batalkan command: reply ke pesannya, atau pakai nomor dari tasks", cancel),
+            cmd!(
+                Owner,
+                ["cancel"],
+                "[nomor|semua]",
+                "Batalkan command: reply ke pesannya, atau pakai nomor dari tasks",
+                cancel
+            ),
             cmd!(Owner, ["logs"], "", "Kirim log program ke chat log", logs),
-            cmd!(Owner, ["logchat"], "[sini|saved|baru]", "Pilih chat untuk ringkasan, backup dan salinan media", logchat),
+            cmd!(
+                Owner,
+                ["logchat"],
+                "[sini|saved|baru]",
+                "Pilih chat untuk ringkasan, backup dan salinan media",
+                logchat
+            ),
             cmd!(Owner, ["restart"], "", "Mulai ulang userbot", restart),
             cmd!(Owner, ["shutdown"], "", "Matikan userbot", shutdown),
         ]
@@ -163,10 +187,13 @@ fn status(app: &App) -> View {
         .title(concat!("🦀 Ferrobot ", env!("CARGO_PKG_VERSION")))
         .field("Akun", app.me.name.as_str())
         .field("Uptime", fmt_duration(app.started.elapsed()))
-        .field("Bot asisten", match app.assistant.get() {
-            Some(a) => format!("@{}", a.username),
-            None => "tidak aktif".into(),
-        })
+        .field(
+            "Bot asisten",
+            match app.assistant.get() {
+                Some(a) => format!("@{}", a.username),
+                None => "tidak aktif".into(),
+            },
+        )
         .section("Mesin")
         .field("Platform", format!("{} {}", std::env::consts::OS, std::env::consts::ARCH))
         .field_opt("Load", load())
@@ -305,10 +332,9 @@ fn task_list(list: Vec<Task>) -> View {
         text = text.line(format!("{}. {} ({time})", t.id, t.label));
     }
     let stop = |t: &Task| Button::call(format!("🛑 {}", t.id), "task", t.id.to_string());
-    let keys = Keyboard::new().grid(4, list.iter().map(stop)).row([
-        Button::call("🔄 Segarkan", "tasks", ""),
-        Button::call("✖️ Tutup", CLOSE, ""),
-    ]);
+    let keys = Keyboard::new()
+        .grid(4, list.iter().map(stop))
+        .row([Button::call("🔄 Segarkan", "tasks", ""), Button::call("✖️ Tutup", CLOSE, "")]);
     View::new(text).keys(keys)
 }
 

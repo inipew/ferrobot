@@ -1,5 +1,4 @@
 use std::path::Path;
-use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -7,13 +6,13 @@ use grammers_client::tl;
 use grammers_session::types::PeerRef;
 use tokio::process::Command as Process;
 
-use super::backup;
+use super::{backup, deps};
 use crate::app::{App, LOG};
 use crate::ctx::Ctx;
 use crate::plugin::{ActionFn, Answer, Command, Plugin, Press};
 use crate::ui::{Button, Keyboard, Text, View};
 use crate::util::{fmt_bytes, fmt_duration};
-use crate::{action, cmd};
+use crate::{action, cmd, process};
 
 /// yt-dlp older than this often no longer works with YouTube.
 pub const YTDLP_DAYS: i64 = 60;
@@ -111,12 +110,9 @@ pub enum Tool {
 }
 
 pub async fn run(program: &Path, arg: &str) -> Tool {
-    let out = Process::new(program).arg(arg).stdin(Stdio::null()).kill_on_drop(true).output();
-    match tokio::time::timeout(Duration::from_secs(15), out).await {
-        Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => Tool::Missing,
-        Ok(Ok(o)) if o.status.success() => {
-            Tool::Works(String::from_utf8_lossy(&o.stdout).into_owned())
-        }
+    match process::output(Process::new(program).arg(arg), Duration::from_secs(15)).await {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Tool::Missing,
+        Ok(o) if o.status.success() => Tool::Works(String::from_utf8_lossy(&o.stdout).into_owned()),
         _ => Tool::Broken,
     }
 }
@@ -175,7 +171,12 @@ fn simple(r: Report, label: &str, tool: &Tool, need: &str) -> Report {
     match tool {
         Tool::Works(o) => r.row(Good, label, version(o).unwrap_or("terpasang"), ""),
         Tool::Missing => r.row(Off, label, format!("belum terpasang ({need})"), ""),
-        Tool::Broken => r.row(Bad, label, "tidak bisa dijalankan", &format!("Pasang ulang {label}: deps pasang")),
+        Tool::Broken => r.row(
+            Bad,
+            label,
+            "tidak bisa dijalankan",
+            &format!("Pasang ulang {label}: deps pasang"),
+        ),
     }
 }
 
@@ -198,8 +199,7 @@ async fn report(app: &App) -> Result<View> {
         run(at("espeak-ng"), "--version"),
     );
     let data = app.config.data_dir.clone();
-    let (used, disk) =
-        tokio::task::spawn_blocking(move || (size_of(&data), disk(&data))).await?;
+    let (used, disk) = tokio::task::spawn_blocking(move || (size_of(&data), disk(&data))).await?;
     let now = app.now();
     let secs = now.timestamp().as_second();
 
@@ -213,9 +213,12 @@ async fn report(app: &App) -> Result<View> {
     };
     r = match app.assistant.get() {
         Some(b) => r.row(Good, "Bot asisten", format!("@{}", b.username), ""),
-        None if app.config.bot_token.is_some() => {
-            r.row(Bad, "Bot asisten", "gagal menyala", "Bot asisten gagal menyala, sebabnya ada di logs")
-        }
+        None if app.config.bot_token.is_some() => r.row(
+            Bad,
+            "Bot asisten",
+            "gagal menyala",
+            "Bot asisten gagal menyala, sebabnya ada di logs",
+        ),
         None => r.row(Off, "Bot asisten", "tidak dipakai", ""),
     };
     let log = match app.store.get::<PeerRef>(LOG, "chat") {
@@ -226,7 +229,13 @@ async fn report(app: &App) -> Result<View> {
     r = r.row(if log.starts_with("dibuat") { Off } else { Good }, "Chat log", log, "");
     let (auto, failures, line) = backup::summary(app);
     r = r.row(
-        if failures > 0 { Bad } else if auto { Good } else { Off },
+        if failures > 0 {
+            Bad
+        } else if auto {
+            Good
+        } else {
+            Off
+        },
         "Backup otomatis",
         line,
         "Backup terakhir gagal, sebabnya ada di logs",
@@ -234,18 +243,26 @@ async fn report(app: &App) -> Result<View> {
 
     r.text = r.text.section("Mesin").field("Uptime bot", fmt_duration(app.started.elapsed()));
     r.text = r.text.field_opt("Load", load());
-    r.text = r
-        .text
-        .field_opt("RAM bot", proc_bytes("/proc/self/status", "VmRSS:").map(fmt_bytes));
+    r.text = r.text.field_opt("RAM bot", proc_bytes("/proc/self/status", "VmRSS:").map(fmt_bytes));
     let mem = |key| proc_bytes("/proc/meminfo", key);
     if let Some((total, free)) = mem("MemTotal:").zip(mem("MemAvailable:")) {
         let value = format!("{} bebas dari {}", fmt_bytes(free), fmt_bytes(total));
-        r = r.row(if free < total / 20 { Bad } else { Good }, "RAM", value, "RAM mesin hampir habis");
+        r = r.row(
+            if free < total / 20 { Bad } else { Good },
+            "RAM",
+            value,
+            "RAM mesin hampir habis",
+        );
     }
     if let Some((free, total)) = disk {
         let low = free < LOW_DISK || free < total / 20;
         let value = format!("{} bebas dari {}", fmt_bytes(free), fmt_bytes(total));
-        r = r.row(if low { Bad } else { Good }, "Disk", value, "Disk hampir penuh, periksa folder downloads dengan ls");
+        r = r.row(
+            if low { Bad } else { Good },
+            "Disk",
+            value,
+            "Disk hampir penuh, periksa folder downloads dengan ls",
+        );
     }
     r.text = r.text.field("Folder data", fmt_bytes(used));
 
@@ -257,14 +274,17 @@ async fn report(app: &App) -> Result<View> {
     r = match &ytdlp {
         Tool::Works(o) => {
             let v = version(o).unwrap_or("terpasang");
-            match age(v, &now) {
-                Some(d) if d > YTDLP_DAYS => r.row(
+            // Only asks GitHub when the age gives a reason.
+            let old = deps::outdated(v, None, true, &now)
+                && deps::outdated(v, deps::newest_ytdlp(app).await.as_deref(), true, &now);
+            match old {
+                true => r.row(
                     Bad,
                     "yt-dlp",
-                    format!("{v}, umur {d} hari"),
+                    format!("{v}, ada yang lebih baru"),
                     "Perbarui yt-dlp dengan deps pasang",
                 ),
-                _ => r.row(Good, "yt-dlp", v, ""),
+                false => r.row(Good, "yt-dlp", v, ""),
             }
         }
         other => simple(r, "yt-dlp", other, "yt, song"),
@@ -287,9 +307,12 @@ async fn report(app: &App) -> Result<View> {
             None => r.row(Off, "Cookies", "belum dipasang", ""),
             Some(None) => r.row(Good, "Cookies", "terpasang, tanpa login YouTube", ""),
             Some(Some(true)) => r.row(Good, "Cookies", "ada login YouTube", ""),
-            Some(Some(false)) => {
-                r.row(Bad, "Cookies", "login YouTube kedaluwarsa", "Ekspor cookies baru, lalu ytcookies")
-            }
+            Some(Some(false)) => r.row(
+                Bad,
+                "Cookies",
+                "login YouTube kedaluwarsa",
+                "Ekspor cookies baru, lalu ytcookies",
+            ),
         };
     }
     r = match (&tesseract, &languages) {

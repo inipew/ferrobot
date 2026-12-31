@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use grammers_client::tl::enums::MessageEntity as E;
 
 use crate::util::esc;
@@ -13,10 +15,9 @@ fn tags(e: &E) -> Option<(String, &'static str)> {
         E::Strike(_) => simple("<s>", "</s>"),
         E::Code(_) => simple("<code>", "</code>"),
         E::Pre(p) if p.language.is_empty() => simple("<pre>", "</pre>"),
-        E::Pre(p) => Some((
-            format!("<pre><code class=\"language-{}\">", esc(&p.language)),
-            "</code></pre>",
-        )),
+        E::Pre(p) => {
+            Some((format!("<pre><code class=\"language-{}\">", esc(&p.language)), "</code></pre>"))
+        }
         E::Blockquote(q) if q.collapsed => simple("<blockquote expandable>", "</blockquote>"),
         E::Blockquote(_) => simple("<blockquote>", "</blockquote>"),
         E::TextUrl(u) => Some((format!("<a href=\"{}\">", esc(&u.url)), "</a>")),
@@ -35,15 +36,17 @@ pub fn to_html(text: &str, entities: &[E]) -> String {
         .collect();
     // Longer ones outside.
     spans.sort_by_key(|(from, to, _)| (*from, -*to));
+    let edges: HashSet<i32> = spans.iter().flat_map(|s| [s.0, s.1]).collect();
     let mut out = String::with_capacity(text.len());
     let mut open: Vec<usize> = vec![];
     let mut at = 0;
     for c in text.chars().map(Some).chain([None]) {
         let end = c.is_none();
-        let wanted: Vec<usize> = (0..spans.len())
-            .filter(|i| !end && spans[*i].0 <= at && at < spans[*i].1)
-            .collect();
-        if wanted != open {
+        // Nothing changes in between, so the spans are not compared for every letter.
+        if end || edges.contains(&at) {
+            let wanted: Vec<usize> = (0..spans.len())
+                .filter(|i| !end && spans[*i].0 <= at && at < spans[*i].1)
+                .collect();
             // Closed down to what stays the same, so that tags are always properly nested.
             let same = open.iter().zip(&wanted).take_while(|(a, b)| a == b).count();
             open.drain(same..).rev().for_each(|i| out.push_str(spans[i].2.1));

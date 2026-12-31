@@ -22,7 +22,13 @@ impl Plugin for Misc {
             cmd!(Sudo, ["id"], "", "ID chat, pesan dan pengirim", id),
             cmd!(Sudo, ["whois", "info"], "[user]", "Info sebuah akun", whois),
             cmd!(Sudo, ["chatinfo"], "", "Info grup atau channel ini", chatinfo),
-            cmd!(Owner, ["tr"], "[bahasa] [teks]", "Terjemahkan teks atau pesan yang di-reply (default: id)", translate),
+            cmd!(
+                Owner,
+                ["tr"],
+                "[bahasa] [teks]",
+                "Terjemahkan teks atau pesan yang di-reply (default: id)",
+                translate
+            ),
             cmd!(Owner, ["react"], "<emoji>", "Beri reaksi ke pesan yang di-reply", react),
             cmd!(Owner, ["fsave"], "", "Teruskan pesan yang di-reply ke Saved Messages", fsave),
         ]
@@ -156,9 +162,7 @@ async fn translate(c: &Ctx) -> Result<()> {
         .invoke(&tl::functions::messages::TranslateText {
             peer: None,
             id: None,
-            text: Some(vec![
-                tl::types::TextWithEntities { text, entities: vec![] }.into(),
-            ]),
+            text: Some(vec![tl::types::TextWithEntities { text, entities: vec![] }.into()]),
             to_lang: lang.into(),
             tone: None,
         })

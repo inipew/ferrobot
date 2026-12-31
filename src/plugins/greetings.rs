@@ -1,6 +1,4 @@
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
 
 use anyhow::Result;
 use async_trait::async_trait;
@@ -18,6 +16,7 @@ use crate::cmd;
 use crate::ctx::{Ctx, peer_name};
 use crate::plugin::{Command, Event, Flow, Plugin};
 use crate::ui::{Text, raw};
+use crate::util::{PerMinute, Rate};
 
 const WELCOME: &str = "welcome";
 const GOODBYE: &str = "goodbye";
@@ -25,9 +24,8 @@ const GOODBYE: &str = "goodbye";
 /// of messages from the owner.
 const PER_MINUTE: usize = 5;
 
-#[derive(Default)]
 pub struct Greetings {
-    sent: Mutex<HashMap<PeerId, Vec<Instant>>>,
+    sent: PerMinute<PeerId>,
 }
 
 /// Who joined according to a service message.
@@ -35,7 +33,9 @@ pub fn joined(m: &Message) -> Vec<PeerId> {
     use tl::enums::MessageAction as A;
     match m.action() {
         Some(A::ChatAddUser(a)) => a.users.iter().filter_map(|id| PeerId::user(*id)).collect(),
-        Some(A::ChatJoinedByLink(_) | A::ChatJoinedByRequest) => m.sender_id().into_iter().collect(),
+        Some(A::ChatJoinedByLink(_) | A::ChatJoinedByRequest) => {
+            m.sender_id().into_iter().collect()
+        }
         _ => vec![],
     }
 }
@@ -70,16 +70,9 @@ pub async fn welcome(app: &Arc<App>, chat: PeerRef, title: &str, id: PeerId) -> 
     }
 }
 
-impl Greetings {
-    fn may_send(&self, chat: PeerId) -> bool {
-        let mut all = self.sent.lock().unwrap_or_else(|e| e.into_inner());
-        let times = all.entry(chat).or_default();
-        times.retain(|t| t.elapsed() < Duration::from_secs(60));
-        let ok = times.len() < PER_MINUTE;
-        if ok {
-            times.push(Instant::now());
-        }
-        ok
+impl Default for Greetings {
+    fn default() -> Self {
+        Self { sent: PerMinute::new(PER_MINUTE) }
     }
 }
 
@@ -118,10 +111,11 @@ impl Plugin for Greetings {
         let chat = app.chat_of(m).await?;
         let title = m.peer().map(peer_name).unwrap_or_default();
         for id in people.into_iter().filter(|id| *id != app.me.id) {
-            if ns == WELCOME && captcha::waiting(app, chat.id, id) {
+            // Greeted once they have answered; and who never did gets no farewell.
+            if captcha::holds(app, chat.id, id) {
                 continue;
             }
-            if !self.may_send(chat.id) {
+            if self.sent.hit(chat.id) != Rate::Fine {
                 info!("terlalu banyak anggota baru di {key}, sambutan dilewati");
                 break;
             }

@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
@@ -44,7 +44,9 @@ thread_local! {
 }
 
 fn ask(what: Ask) -> Result<String, Fail> {
-    let bot = BOT.with_borrow(Clone::clone).ok_or("fungsi ini hanya bisa dipakai di script yang terpasang")?;
+    let bot = BOT
+        .with_borrow(Clone::clone)
+        .ok_or("fungsi ini hanya bisa dipakai di script yang terpasang")?;
     let (tx, rx) = oneshot::channel();
     // The other side disappears when the command is cancelled, which ends the script here.
     bot.blocking_send((what, tx)).map_err(|_| "dibatalkan")?;
@@ -64,7 +66,8 @@ fn json(text: &str) -> Result<Dynamic, Fail> {
 fn valid_host(h: &str) -> bool {
     let last = h.rsplit('.').next().unwrap_or_default();
     h.contains('.')
-        && h.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        && h.split('.')
+            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
         && last.starts_with(|c: char| c.is_ascii_alphabetic())
         && !["local", "localhost", "internal", "lan", "home"].contains(&last)
 }
@@ -75,7 +78,9 @@ fn hosts(src: &str) -> Result<Vec<String>> {
         let Some(list) = line.trim().strip_prefix("internet:") else { continue };
         for h in list.split(',').map(|h| h.trim().to_lowercase()) {
             if !valid_host(&h) {
-                bail!("alamat internet tidak valid: \"{h}\". Tulis nama situsnya saja, seperti api.contoh.com");
+                bail!(
+                    "alamat internet tidak valid: \"{h}\". Tulis nama situsnya saja, seperti api.contoh.com"
+                );
             }
             out.push(h);
         }
@@ -83,10 +88,12 @@ fn hosts(src: &str) -> Result<Vec<String>> {
     Ok(out)
 }
 
+type Loaded = BTreeMap<String, Arc<Script>>;
+
 pub struct Scripts {
     dir: PathBuf,
     engine: Arc<Engine>,
-    loaded: RwLock<BTreeMap<String, Arc<Script>>>,
+    loaded: RwLock<Loaded>,
 }
 
 /// What a script wants to happen.
@@ -99,9 +106,7 @@ pub struct Output {
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 32
-        && name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
 fn engine(store: Arc<Store>, zone: jiff::tz::TimeZone) -> Engine {
@@ -183,17 +188,21 @@ impl Scripts {
         Self { dir, engine: Arc::new(engine(store, zone)), loaded: RwLock::default() }
     }
 
+    fn read(&self) -> RwLockReadGuard<'_, Loaded> {
+        self.loaded.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn write(&self) -> RwLockWriteGuard<'_, Loaded> {
+        self.loaded.write().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn compile(&self, src: &str) -> Result<Script> {
         let ast = self.engine.compile(src).map_err(|e| anyhow!("{e}"))?;
         if !ast.iter_functions().any(|f| f.name == "run" && f.params.len() == 1) {
             bail!("script harus punya `fn run(ctx)`");
         }
-        let help = src
-            .lines()
-            .find_map(|l| l.trim().strip_prefix("//!"))
-            .unwrap_or("")
-            .trim()
-            .to_string();
+        let help =
+            src.lines().find_map(|l| l.trim().strip_prefix("//!")).unwrap_or("").trim().to_string();
         Ok(Script { ast, help, hosts: hosts(src)? })
     }
 
@@ -223,7 +232,7 @@ impl Scripts {
             }
         }
         let n = map.len();
-        *self.loaded.write().unwrap_or_else(|e| e.into_inner()) = map;
+        *self.write() = map;
         Ok((n, errors))
     }
 
@@ -235,10 +244,7 @@ impl Scripts {
         let script = self.compile(src)?;
         std::fs::create_dir_all(&self.dir)?;
         std::fs::write(self.dir.join(format!("{name}.rhai")), src)?;
-        self.loaded
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(name.into(), Arc::new(script));
+        self.write().insert(name.into(), Arc::new(script));
         Ok(())
     }
 
@@ -247,7 +253,7 @@ impl Scripts {
             bail!("tidak ada script bernama {name}");
         }
         std::fs::remove_file(self.dir.join(format!("{name}.rhai")))?;
-        self.loaded.write().unwrap_or_else(|e| e.into_inner()).remove(name);
+        self.write().remove(name);
         Ok(())
     }
 
@@ -263,17 +269,17 @@ impl Scripts {
     }
 
     pub fn has(&self, name: &str) -> bool {
-        self.loaded.read().unwrap_or_else(|e| e.into_inner()).contains_key(name)
+        self.read().contains_key(name)
     }
 
     pub fn list(&self) -> Vec<(String, String)> {
-        let l = self.loaded.read().unwrap_or_else(|e| e.into_inner());
+        let l = self.read();
         l.iter().map(|(n, s)| (n.clone(), s.help.clone())).collect()
     }
 
     /// Hosts that a script may reach.
     pub fn hosts(&self, name: &str) -> Vec<String> {
-        let l = self.loaded.read().unwrap_or_else(|e| e.into_inner());
+        let l = self.read();
         l.get(name).map(|s| s.hosts.clone()).unwrap_or_default()
     }
 
@@ -286,9 +292,7 @@ impl Scripts {
         bot: Option<mpsc::Sender<Request>>,
     ) -> Result<Option<Output>> {
         let script = self
-            .loaded
             .read()
-            .unwrap_or_else(|e| e.into_inner())
             .get(name)
             .cloned()
             .with_context(|| format!("tidak ada script bernama {name}"))?;
@@ -305,10 +309,7 @@ impl Scripts {
     pub async fn eval(&self, code: String) -> Result<String> {
         let engine = self.engine.clone();
         tokio::task::spawn_blocking(move || {
-            engine
-                .eval::<Dynamic>(&code)
-                .map(|v| v.to_string())
-                .map_err(|e| anyhow!("{e}"))
+            engine.eval::<Dynamic>(&code).map(|v| v.to_string()).map_err(|e| anyhow!("{e}"))
         })
         .await?
     }
@@ -448,7 +449,10 @@ mod tests {
         let t = run("kata", "", "kopi, kopi dan teh.\nKopi!").await.unwrap();
         assert!(t.contains("Kata: 5") && t.contains("Baris: 2") && t.contains("kopi: 3×"), "{t}");
         assert_eq!(run("ganti", "a | o", "makan").await.unwrap(), "mokon");
-        assert_eq!(run("ganti", "x | o", "makan").await.unwrap_err(), "\"x\" tidak ada di pesan itu");
+        assert_eq!(
+            run("ganti", "x | o", "makan").await.unwrap_err(),
+            "\"x\" tidak ada di pesan itu"
+        );
         assert!(["🎯 a", "🎯 b c"].contains(&&*run("pilih", "a, b c", "").await.unwrap()));
         assert!(run("tod", "jujur", "").await.unwrap().contains("🤔 Jujur"));
         let t = run("kalender", "1 2027", "").await.unwrap();
@@ -469,7 +473,16 @@ mod tests {
     fn hosts_are_names_only() {
         let of = |l: &str| hosts(&format!("//! x\n//! internet: {l}\nfn run(c) {{}}"));
         assert_eq!(of("api.a.com, B.org").unwrap(), ["api.a.com", "b.org"]);
-        for bad in ["127.0.0.1", "localhost", "a.com:80", "https://a.com", "router.lan", "*.a.com", "", "[::1]"] {
+        for bad in [
+            "127.0.0.1",
+            "localhost",
+            "a.com:80",
+            "https://a.com",
+            "router.lan",
+            "*.a.com",
+            "",
+            "[::1]",
+        ] {
             assert!(of(bad).is_err(), "{bad}");
         }
         assert!(hosts("fn run(c) {}").unwrap().is_empty());

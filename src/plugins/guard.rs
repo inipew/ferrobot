@@ -18,7 +18,7 @@ use crate::ctx::{Ctx, mention, split_first, topic_of};
 use crate::groups::Punish;
 use crate::plugin::{ActionFn, Answer, Command, Event, Flow, Plugin, Press};
 use crate::ui::{Button, Keyboard, Text, View, code};
-use crate::util::esc;
+use crate::util::{esc, lock};
 use crate::{action, cmd};
 
 const NS: &str = "guard";
@@ -141,7 +141,11 @@ impl Guard {
         user: PeerId,
         r: &Rules,
     ) -> Result<Flow> {
-        let Some(word) = r.words.iter().find(|w| matches(m.text(), w)) else {
+        if r.words.is_empty() {
+            return Ok(Flow::Continue);
+        }
+        let text = m.text().to_lowercase();
+        let Some(word) = r.words.iter().find(|w| matches(&text, w)) else {
             return Ok(Flow::Continue);
         };
         if app.is_immune(chat, user).await? {
@@ -175,7 +179,7 @@ impl Guard {
         r: &Rules,
     ) -> Result<Flow> {
         let verdict = {
-            let mut all = self.recent.lock().unwrap_or_else(|e| e.into_inner());
+            let mut all = lock(&self.recent);
             if all.len() > 2000 {
                 let old = Duration::from_secs(120);
                 all.retain(|_, x| x.messages.back().is_some_and(|(_, t, _)| t.elapsed() < old));
@@ -228,7 +232,7 @@ impl Guard {
         };
         m.delete().await?;
         {
-            let mut all = self.reminded.lock().unwrap_or_else(|e| e.into_inner());
+            let mut all = lock(&self.reminded);
             all.retain(|_, t| t.elapsed() < REMIND_EVERY);
             if all.insert((chat.id, user), Instant::now()).is_some() {
                 return Ok(Flow::Stop);
@@ -279,8 +283,20 @@ impl Plugin for Guard {
                 "Hapus pesan anggota yang memuat kata ini, juga lewat edit. Tanpa argumen: daftar",
                 blacklist
             ),
-            cmd!(Owner, ["unblacklist"], "<kata, kata | semua>", "Keluarkan dari blacklist", unblacklist),
-            cmd!(Owner, ["cleanservice"], "[on|off]", "Hapus pesan join, keluar dan pin", cleanservice),
+            cmd!(
+                Owner,
+                ["unblacklist"],
+                "<kata, kata | semua>",
+                "Keluarkan dari blacklist",
+                unblacklist
+            ),
+            cmd!(
+                Owner,
+                ["cleanservice"],
+                "[on|off]",
+                "Hapus pesan join, keluar dan pin",
+                cleanservice
+            ),
             cmd!(
                 Owner,
                 ["fsub"],
@@ -326,7 +342,6 @@ impl Plugin for Guard {
         let (app, m) = (ev.app, ev.msg);
         if let Some(user) = subject(app, m, ev.mine)
             && let Some(r) = Rules::load(app, m.peer_id())
-            && !r.words.is_empty()
         {
             self.check_words(app, m, app.chat_of(m).await?, user, &r).await?;
         }
@@ -448,13 +463,10 @@ async fn fsub(c: &Ctx) -> Result<()> {
         "" => return show(c).await,
         "off" => change(&c.app, c.msg.peer_id(), |r| r.must_join = None)?,
         name => {
-            let p = c.app.client.resolve_username(name).await?;
-            let p = p.with_context(|| format!("@{name} tidak ditemukan"))?;
+            let (p, peer) = c.app.by_username(name).await?;
             if p.id().kind() != PeerKind::Channel {
                 bail!("@{name} bukan channel atau grup publik");
             }
-            let peer = p.to_ref().await.map_err(|e| anyhow::anyhow!("{e}"))?;
-            let peer = peer.context("channel itu tidak bisa diakses")?;
             // Only admins can look up members. Without this check everyone would be let through.
             let me = c.app.client.get_permissions(peer, c.app.me.peer).await;
             if !me.is_ok_and(|p| p.is_admin()) {
@@ -538,7 +550,10 @@ mod tests {
 
     #[test]
     fn arguments() {
-        assert_eq!(split_action("6/8 aksi mute 1h").unwrap(), ("6/8", Some(Punish::Mute(Some(3600)))));
+        assert_eq!(
+            split_action("6/8 aksi mute 1h").unwrap(),
+            ("6/8", Some(Punish::Mute(Some(3600))))
+        );
         assert_eq!(split_action("aksi ban").unwrap(), ("", Some(Punish::Ban)));
         assert_eq!(split_action("judi, slot").unwrap(), ("judi, slot", None));
         assert!(split_action("a aksi x").is_err());

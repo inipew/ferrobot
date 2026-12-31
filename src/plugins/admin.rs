@@ -11,6 +11,9 @@ use crate::ctx::{Ctx, Target, mention, split_first, topic_of};
 use crate::plugin::{Command, Plugin};
 use crate::util::{esc, fmt_duration, parse_duration};
 
+/// A slip of the finger must not empty years of history.
+const MAX_PURGE: usize = 5000;
+
 pub struct Admin;
 
 impl Plugin for Admin {
@@ -20,12 +23,24 @@ impl Plugin for Admin {
     fn commands(&self) -> Vec<Command> {
         vec![
             cmd!(Sudo, ["ban"], "<user> [durasi] [alasan]", "Ban; durasi seperti 30m, 2h, 7d", ban),
-            cmd!(Sudo, ["dban"], "[durasi] [alasan]", "Hapus pesan yang di-reply dan ban pengirimnya", dban),
+            cmd!(
+                Sudo,
+                ["dban"],
+                "[durasi] [alasan]",
+                "Hapus pesan yang di-reply dan ban pengirimnya",
+                dban
+            ),
             cmd!(Sudo, ["unban"], "<user>", "Cabut ban", unban),
             cmd!(Sudo, ["kick"], "<user>", "Keluarkan, boleh masuk lagi", kick),
             cmd!(Sudo, ["mute"], "<user> [durasi] [alasan]", "Larang mengirim pesan", mute),
             cmd!(Sudo, ["unmute"], "<user>", "Izinkan mengirim pesan lagi", unmute),
-            cmd!(Sudo, ["lock"], "[jenis]", "Larang anggota: pesan, media, sticker, link, polling, undang, pin, info, semua", lock),
+            cmd!(
+                Sudo,
+                ["lock"],
+                "[jenis]",
+                "Larang anggota: pesan, media, sticker, link, polling, undang, pin, info, semua",
+                lock
+            ),
             cmd!(Sudo, ["unlock"], "<jenis>", "Kebalikan dari lock", unlock),
             cmd!(Owner, ["zombies"], "[hapus]", "Hitung atau keluarkan akun terhapus", zombies),
             cmd!(Owner, ["promote"], "<user> [gelar]", "Jadikan admin", promote),
@@ -74,16 +89,42 @@ fn summary(what: &str, t: &Target, d: Option<Duration>, reason: &str) -> String 
     s
 }
 
-async fn ban(c: &Ctx) -> Result<()> {
+/// `mute`: may not write, else: may not be there.
+async fn restrict(c: &Ctx, mute: bool) -> Result<()> {
     need_group(c)?;
     let t = c.other_target().await?;
     let (dur, reason) = split_duration(&t.rest)?;
-    let mut req = c.app.client.set_banned_rights(c.chat().await?, t.peer).view_messages(false);
+    let req = c.app.client.set_banned_rights(c.chat().await?, t.peer);
+    let mut req = if mute { req.send_messages(false) } else { req.view_messages(false) };
     if let Some(d) = dur {
         req = req.duration(d);
     }
     req.await?;
-    c.say(summary("🔨 Banned", &t, dur, reason)).await
+    c.say(summary(if mute { "🔇 Muted" } else { "🔨 Banned" }, &t, dur, reason)).await
+}
+
+async fn ban(c: &Ctx) -> Result<()> {
+    restrict(c, false).await
+}
+
+async fn mute(c: &Ctx) -> Result<()> {
+    restrict(c, true).await
+}
+
+/// Without any restriction set, all are lifted. Returns who it was.
+async fn lift(c: &Ctx) -> Result<String> {
+    need_group(c)?;
+    let t = c.other_target().await?;
+    c.app.client.set_banned_rights(c.chat().await?, t.peer).await?;
+    Ok(t.link())
+}
+
+async fn unban(c: &Ctx) -> Result<()> {
+    c.say(format!("✅ Ban {} dicabut", lift(c).await?)).await
+}
+
+async fn unmute(c: &Ctx) -> Result<()> {
+    c.say(format!("🔊 {} boleh bicara lagi", lift(c).await?)).await
 }
 
 async fn dban(c: &Ctx) -> Result<()> {
@@ -229,7 +270,11 @@ async fn zombies(c: &Ctx) -> Result<()> {
             },
             None => false,
         };
-        if ok { gone += 1 } else { failed += 1 }
+        if ok {
+            gone += 1
+        } else {
+            failed += 1
+        }
         if shown.elapsed() > Duration::from_secs(5) {
             shown = std::time::Instant::now();
             let _ = c.say(format!("🧟 {}/{total}", gone + failed)).await;
@@ -242,37 +287,11 @@ async fn zombies(c: &Ctx) -> Result<()> {
     c.say(out).await
 }
 
-async fn unban(c: &Ctx) -> Result<()> {
-    need_group(c)?;
-    let t = c.other_target().await?;
-    c.app.client.set_banned_rights(c.chat().await?, t.peer).await?;
-    c.say(format!("✅ Ban {} dicabut", t.link())).await
-}
-
 async fn kick(c: &Ctx) -> Result<()> {
     need_group(c)?;
     let t = c.other_target().await?;
     c.app.client.kick_participant(c.chat().await?, t.peer).await?;
     c.say(format!("👢 {} dikeluarkan", t.link())).await
-}
-
-async fn mute(c: &Ctx) -> Result<()> {
-    need_group(c)?;
-    let t = c.other_target().await?;
-    let (dur, reason) = split_duration(&t.rest)?;
-    let mut req = c.app.client.set_banned_rights(c.chat().await?, t.peer).send_messages(false);
-    if let Some(d) = dur {
-        req = req.duration(d);
-    }
-    req.await?;
-    c.say(summary("🔇 Muted", &t, dur, reason)).await
-}
-
-async fn unmute(c: &Ctx) -> Result<()> {
-    need_group(c)?;
-    let t = c.other_target().await?;
-    c.app.client.set_banned_rights(c.chat().await?, t.peer).await?;
-    c.say(format!("🔊 {} boleh bicara lagi", t.link())).await
 }
 
 async fn promote(c: &Ctx) -> Result<()> {
@@ -293,7 +312,7 @@ async fn promote(c: &Ctx) -> Result<()> {
         .manage_call(true)
         .rank(t.rest.clone())
         .await?;
-    c.app.cache.forget_admins(c.msg.peer_id()).await;
+    c.app.cache.forget_admins(c.msg.peer_id());
     c.say(format!("⬆️ {} sekarang admin", t.link())).await
 }
 
@@ -301,7 +320,7 @@ async fn demote(c: &Ctx) -> Result<()> {
     need_group(c)?;
     let t = c.other_target().await?;
     c.app.client.set_admin_rights(c.chat().await?, t.peer).await?;
-    c.app.cache.forget_admins(c.msg.peer_id()).await;
+    c.app.cache.forget_admins(c.msg.peer_id());
     c.say(format!("⬇️ {} bukan admin lagi", t.link())).await
 }
 
@@ -355,12 +374,16 @@ async fn purge(c: &Ctx) -> Result<()> {
         if topic_of(&m) == topic {
             ids.push(m.id());
         }
+        if ids.len() > MAX_PURGE {
+            bail!("lebih dari {MAX_PURGE} pesan. Reply ke pesan yang lebih dekat");
+        }
     }
     delete_and_report(c, ids).await
 }
 
 async fn purgeme(c: &Ctx) -> Result<()> {
-    let n: usize = c.args.parse().ok().filter(|n| (1..=1000).contains(n)).context("jumlah 1-1000")?;
+    let n: usize =
+        c.args.parse().ok().filter(|n| (1..=1000).contains(n)).context("jumlah 1-1000")?;
     let chat = c.chat().await?;
     let topic = topic_of(&c.msg);
     let mut ids = vec![];

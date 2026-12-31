@@ -7,6 +7,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use grammers_session::types::{
@@ -15,7 +16,10 @@ use grammers_session::types::{
 use grammers_session::{BoxFuture, Session, SessionData};
 use serde::{Deserialize, Serialize};
 
-use crate::util::write_private;
+use crate::util::{lock, write_private};
+
+/// How often mere progress in the stream of updates is written.
+const LAZY: Duration = Duration::from_secs(300);
 
 #[derive(Serialize, Deserialize)]
 struct OnDisk {
@@ -29,6 +33,10 @@ pub struct FileSession {
     path: PathBuf,
     data: Mutex<SessionData>,
     dirty: AtomicBool,
+    /// Only the position in the stream of updates changed. That happens with every message and
+    /// matters little, so it alone is written less often: flash memory wears out.
+    moved: AtomicBool,
+    written: Mutex<Instant>,
     /// Serializes writers so that an older snapshot never replaces a newer one.
     flushing: Mutex<()>,
 }
@@ -53,8 +61,7 @@ impl FileSession {
                 let disk: OnDisk = serde_json::from_slice(&bytes)
                     .with_context(|| format!("{} is damaged", path.display()))?;
                 data.home_dc = disk.home_dc;
-                data.dc_options
-                    .extend(disk.dc_options.into_iter().map(|o| (o.id, o)));
+                data.dc_options.extend(disk.dc_options.into_iter().map(|o| (o.id, o)));
                 data.peer_infos = disk.peers.into_iter().map(|p| (p.id(), p)).collect();
                 data.updates_state = disk.updates;
             }
@@ -65,6 +72,8 @@ impl FileSession {
             path,
             data: Mutex::new(data),
             dirty: AtomicBool::new(false),
+            moved: AtomicBool::new(false),
+            written: Mutex::new(Instant::now()),
             flushing: Mutex::new(()),
         })
     }
@@ -75,11 +84,9 @@ impl FileSession {
 
     /// Writes the file if anything changed since the last flush.
     pub fn flush(&self) -> Res<()> {
-        let _writer = self
-            .flushing
-            .lock()
-            .map_err(|_| SessionError("lock poisoned".into()))?;
-        if !self.dirty.swap(false, Ordering::SeqCst) {
+        let _writer = self.flushing.lock().map_err(|_| SessionError("lock poisoned".into()))?;
+        let dirty = self.dirty.swap(false, Ordering::SeqCst);
+        if !self.moved.swap(false, Ordering::SeqCst) && !dirty {
             return Ok(());
         }
         let bytes = {
@@ -91,13 +98,23 @@ impl FileSession {
                 updates: d.updates_state.clone(),
             })
         };
-        bytes
-            .map_err(anyhow::Error::from)
-            .and_then(|b| write_private(&self.path, &b))
-            .map_err(|e| {
+        bytes.map_err(anyhow::Error::from).and_then(|b| write_private(&self.path, &b)).map_err(
+            |e| {
                 self.dirty.store(true, Ordering::SeqCst);
                 SessionError(format!("{e:#}"))
-            })
+            },
+        )
+    }
+
+    /// Like `flush`, but leaves mere progress in the stream for later.
+    pub fn flush_due(&self) -> Res<()> {
+        let mut written = lock(&self.written);
+        if !self.dirty.load(Ordering::SeqCst) && written.elapsed() < LAZY {
+            return Ok(());
+        }
+        self.flush()?;
+        *written = Instant::now();
+        Ok(())
     }
 
     fn touch(&self) {
@@ -150,12 +167,23 @@ impl Session for FileSession {
 
     fn cache_peer(&self, peer: PeerInfo) -> BoxFuture<'_, Res<()>> {
         Box::pin(async move {
-            self.data()?
-                .peer_infos
-                .entry(peer.id())
-                .or_insert_with(|| peer.clone())
-                .extend_info(&peer);
-            self.touch();
+            let mut d = self.data()?;
+            // Called for everyone in every update, nearly always without anything new.
+            let changed = match d.peer_infos.get_mut(&peer.id()) {
+                Some(known) => {
+                    let before = known.clone();
+                    known.extend_info(&peer);
+                    *known != before
+                }
+                None => {
+                    d.peer_infos.insert(peer.id(), peer);
+                    true
+                }
+            };
+            drop(d);
+            if changed {
+                self.touch();
+            }
             Ok(())
         })
     }
@@ -175,12 +203,14 @@ impl Session for FileSession {
                 }
                 UpdateState::Secondary { qts } => st.qts = qts,
                 UpdateState::Channel { id, pts } => {
-                    st.channels.retain(|c| c.id != id);
-                    st.channels.push(ChannelState { id, pts });
+                    match st.channels.iter_mut().find(|c| c.id == id) {
+                        Some(c) => c.pts = pts,
+                        None => st.channels.push(ChannelState { id, pts }),
+                    }
                 }
             }
             drop(d);
-            self.touch();
+            self.moved.store(true, Ordering::SeqCst);
             Ok(())
         })
     }
@@ -220,10 +250,7 @@ mod tests {
         assert_eq!(s.peer(PeerId::self_user()).await.unwrap(), Some(me));
         let r = s.peer_ref(PeerId::user(42).unwrap()).await.unwrap().unwrap();
         assert_eq!(r.auth.hash(), -9);
-        assert_eq!(
-            s.updates_state().await.unwrap().channels,
-            vec![ChannelState { id: 5, pts: 2 }]
-        );
+        assert_eq!(s.updates_state().await.unwrap().channels, vec![ChannelState { id: 5, pts: 2 }]);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

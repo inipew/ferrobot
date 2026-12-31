@@ -77,7 +77,10 @@ impl Plugin for Reminders {
                 warn!("pengingat {id} gagal dikirim, dicoba lagi: {e:#}");
                 r.fired = false;
                 r.at = now + 60;
-                app.store.set(NS, &id, &r)?;
+                // Unless it was deleted meanwhile.
+                if app.store.has(NS, &id) {
+                    app.store.set(NS, &id, &r)?;
+                }
             }
         }
         Ok(())
@@ -98,12 +101,7 @@ fn alarm(id: &str, r: &Reminder, due: i64, now: i64) -> View {
 }
 
 fn add(app: &App, r: &Reminder) -> Result<String> {
-    let mut n = 0u32;
-    app.store.update("counter", NS, |last: &mut u32| {
-        *last += 1;
-        n = *last;
-    })?;
-    let id = n.to_string();
+    let id = app.store.number(NS)?;
     app.store.set(NS, &id, r)?;
     Ok(id)
 }
@@ -140,13 +138,8 @@ async fn remind(c: &Ctx) -> Result<()> {
 
 fn list(app: &App) -> View {
     let now = app.now();
-    let mut all: Vec<(String, Reminder)> = app
-        .store
-        .keys(NS)
-        .into_iter()
-        .filter_map(|id| app.store.get::<Reminder>(NS, &id).map(|r| (id, r)))
-        .filter(|(_, r)| !r.fired)
-        .collect();
+    let mut all = app.store.numbered::<Reminder>(NS);
+    all.retain(|(_, r)| !r.fired);
     if all.is_empty() {
         return Text::new().line("Tidak ada pengingat").into();
     }

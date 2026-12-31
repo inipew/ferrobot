@@ -1,7 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -11,15 +10,16 @@ use tokio::sync::mpsc;
 use tracing::{info, warn};
 
 use super::archive::extract;
-use super::files::Part;
+use super::files::{Part, Scratch};
 use super::status::{Tool, YTDLP_DAYS, age, disk, numbers, run, version};
 use crate::app::App;
 use crate::ctx::Ctx;
 use crate::github::{Asset, Release, download, executable};
 use crate::plugin::{ActionFn, Answer, Command, Plugin, Press};
+use crate::tasks::Single;
 use crate::ui::{Button, Keyboard, Text, View};
 use crate::util::fmt_bytes;
-use crate::{action, cmd};
+use crate::{action, cmd, process};
 
 const NS: &str = "deps";
 const DAY: i64 = 86400;
@@ -27,8 +27,8 @@ const DAY: i64 = 86400;
 const SETTLE: Duration = Duration::from_secs(60);
 /// Pause after a failure before trying by itself again, in seconds.
 const RETRY: i64 = 7 * DAY;
-/// Our own yt-dlp is replaced when a newer one exists and this one is older than this.
-const OWN_DAYS: i64 = 14;
+const YTDLP_REPO: &str = "yt-dlp/yt-dlp";
+const ASK_AGAIN: i64 = 6 * 3600;
 const MAX_SIZE: u64 = 400 * 1024 * 1024;
 const MAX_RUN: Duration = Duration::from_secs(30 * 60);
 
@@ -40,7 +40,7 @@ const IND_SHA256: &str = "69786901da87ab8766c1ea7fbb10b28f2110c14da3f6c8f2735df1
 /// Installs the programs that other plugins use.
 #[derive(Default)]
 pub struct Deps {
-    busy: Arc<AtomicBool>,
+    job: Single,
 }
 
 #[async_trait]
@@ -66,23 +66,17 @@ impl Plugin for Deps {
         let due = app.started.elapsed() > SETTLE
             && automatic(app)
             && app.store.get::<i64>(NS, "next").is_none_or(|t| now >= t);
-        if !due || self.busy.swap(true, Ordering::SeqCst) {
+        if !due {
             return Ok(());
         }
-        let (app, busy) = (app.clone(), self.busy.clone());
-        tokio::spawn(async move {
-            let work = async {
-                app.store.set(NS, "next", &(now + DAY))?;
-                let done = install_all(&app, true, None).await?;
-                if done.is_empty() {
-                    return Ok(());
-                }
-                app.log(&describe(&done).html()).await
-            };
-            if let Err(e) = work.await {
-                warn!("program pendukung: {e:#}");
+        let app = app.clone();
+        self.job.start("program pendukung", async move {
+            app.store.set(NS, "next", &(now + DAY))?;
+            let done = install_all(&app, true, None).await?;
+            if done.is_empty() {
+                return Ok(());
             }
-            busy.store(false, Ordering::SeqCst);
+            app.log(&describe(&done).html()).await
         });
         Ok(())
     }
@@ -164,6 +158,40 @@ enum State {
     Skip,
 }
 
+/// The newest release of yt-dlp, asked again after a few hours. `None` if GitHub does not answer.
+pub async fn newest_ytdlp(app: &App) -> Option<String> {
+    let now = app.now().timestamp().as_second();
+    let known: Option<(String, i64)> = app.store.get(NS, "newest");
+    if let Some((tag, at)) = known
+        && (0..ASK_AGAIN).contains(&(now - at))
+    {
+        return Some(tag);
+    }
+    let ask = Release::get(app, YTDLP_REPO, None);
+    match tokio::time::timeout(Duration::from_secs(10), ask).await {
+        Ok(Ok(r)) => {
+            let _ = app.store.set(NS, "newest", &(&r.tag, now));
+            Some(r.tag)
+        }
+        Ok(Err(e)) => {
+            warn!("versi terbaru yt-dlp tidak diketahui: {e:#}");
+            None
+        }
+        Err(_) => None,
+    }
+}
+
+/// Whether there is something better than version `v` of yt-dlp. It releases irregularly, so the
+/// age alone does not tell. `own`: we installed it, so we keep it up to date.
+pub fn outdated(v: &str, newest: Option<&str>, own: bool, now: &jiff::Zoned) -> bool {
+    let date = |v: &str| v.split('.').map(|n| n.parse().ok()).collect::<Option<Vec<u32>>>();
+    let old = age(v, now).is_some_and(|days| days > YTDLP_DAYS);
+    match newest {
+        Some(n) => (own || old) && date(v) < date(n),
+        None => old,
+    }
+}
+
 async fn check(app: &App, dep: Dep) -> State {
     let works = async |name: &str, arg: &str| match run(Path::new(name), arg).await {
         Tool::Works(o) => Some(version(&o).unwrap_or("terpasang").to_string()),
@@ -179,10 +207,10 @@ async fn check(app: &App, dep: Dep) -> State {
         YtDlp => {
             let Some(v) = works("yt-dlp", "--version").await else { return State::Missing };
             let own = bin(&app.config.data_dir).join("yt-dlp").exists();
-            let limit = if own { OWN_DAYS } else { YTDLP_DAYS };
-            match age(&v, &app.now()) {
-                Some(d) if d > limit => State::Old(v),
-                _ => State::Ready(v),
+            let newest = newest_ytdlp(app).await;
+            match outdated(&v, newest.as_deref(), own, &app.now()) {
+                true => State::Old(v),
+                false => State::Ready(v),
             }
         }
         Js => {
@@ -260,7 +288,8 @@ fn is_root() -> bool {
 
 impl System {
     async fn detect() -> Self {
-        let termux = std::env::var("PREFIX").is_ok_and(|p| p.contains("com.termux")) && which("pkg");
+        let termux =
+            std::env::var("PREFIX").is_ok_and(|p| p.contains("com.termux")) && which("pkg");
         let manager = match () {
             () if termux => Some(Manager::Pkg),
             () if cfg!(target_os = "android") => None,
@@ -271,16 +300,18 @@ impl System {
             () => None,
         };
         let rights = match (is_root(), termux) {
-            (root, true) => if root { Rights::No } else { Rights::Direct },
+            (root, true) => {
+                if root {
+                    Rights::No
+                } else {
+                    Rights::Direct
+                }
+            }
             (true, false) => Rights::Direct,
             (false, false) => {
-                let ask = Process::new("sudo")
-                    .args(["-n", "true"])
-                    .stdin(Stdio::null())
-                    .kill_on_drop(true)
-                    .output();
-                match tokio::time::timeout(Duration::from_secs(10), ask).await {
-                    Ok(Ok(o)) if o.status.success() => Rights::Sudo,
+                let mut ask = Process::new("sudo");
+                match process::output(ask.args(["-n", "true"]), Duration::from_secs(10)).await {
+                    Ok(o) if o.status.success() => Rights::Sudo,
                     _ => Rights::No,
                 }
             }
@@ -324,7 +355,14 @@ fn packages(m: Manager, dep: Dep) -> &'static [&'static str] {
 
 fn install_line(m: Manager, names: &[&str]) -> Vec<String> {
     let start: &[&str] = match m {
-        Manager::Apt => &["apt-get", "-o", "DPkg::Lock::Timeout=120", "install", "-y", "--no-install-recommends"],
+        Manager::Apt => &[
+            "apt-get",
+            "-o",
+            "DPkg::Lock::Timeout=120",
+            "install",
+            "-y",
+            "--no-install-recommends",
+        ],
         Manager::Dnf => &["dnf", "install", "-y"],
         Manager::Pacman => &["pacman", "-S", "--needed", "--noconfirm"],
         Manager::Apk => &["apk", "add"],
@@ -393,7 +431,10 @@ fn by_hand(dep: Dep, s: &System) -> String {
         return format!("pasang {} sendiri di mesin ini", dep.label());
     }
     match m {
-        Manager::Pkg => format!("bot jalan sebagai root, dan Termux melarang itu. Di Termux biasa: pkg install {}", names.join(" ")),
+        Manager::Pkg => format!(
+            "bot jalan sebagai root, dan Termux melarang itu. Di Termux biasa: pkg install {}",
+            names.join(" ")
+        ),
         Manager::Apt => format!("jalankan: sudo apt-get install -y {}", names.join(" ")),
         m => format!("jalankan: sudo {}", install_line(m, names).join(" ")),
     }
@@ -420,7 +461,8 @@ async fn command(s: &System, line: &[String]) -> Result<()> {
             String::from_utf8_lossy(&out.stdout)
         );
         warn!("{} gagal:\n{}", all.join(" "), text.trim());
-        let line = text.lines().find(|l| l.starts_with("E: ") || l.to_lowercase().starts_with("error"));
+        let line =
+            text.lines().find(|l| l.starts_with("E: ") || l.to_lowercase().starts_with("error"));
         let line = line.or(text.lines().rfind(|l| !l.trim().is_empty())).unwrap_or("tanpa pesan");
         bail!("{}", crate::ui::truncate(line.trim(), 200));
     }
@@ -453,20 +495,11 @@ async fn place(dir: &Path, file: &Path, name: &str, arg: &str) -> Result<()> {
     Ok(())
 }
 
-struct Folder(PathBuf);
-
-impl Drop for Folder {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 async fn follow(app: &App, s: &System, way: Way, updated: &mut bool) -> Result<()> {
     let dir = bin(&app.config.data_dir);
     tokio::fs::create_dir_all(&dir).await?;
     // Same disk as the final place, and a new name each time.
-    let temp = Folder(dir.join(format!(".tmp-{:x}", fastrand::u64(..))));
-    tokio::fs::create_dir(&temp.0).await?;
+    let temp = Scratch::inside(&dir)?;
     let file = temp.0.join("file");
     match way {
         Way::Packages(names) => {
@@ -482,12 +515,7 @@ async fn follow(app: &App, s: &System, way: Way, updated: &mut bool) -> Result<(
             command(s, &install_line(m, names)).await
         }
         Way::YtDlp(name) => {
-            let r = Release::get(app, "yt-dlp/yt-dlp", None).await?;
-            if let Tool::Works(o) = run(Path::new("yt-dlp"), "--version").await
-                && version(&o) == Some(&r.tag)
-            {
-                return Ok(());
-            }
+            let r = Release::get(app, YTDLP_REPO, None).await?;
             fetch(app, &r.asset(name)?, &file, "yt-dlp").await?;
             place(&dir, &file, "yt-dlp", "--version").await
         }
@@ -503,14 +531,17 @@ async fn follow(app: &App, s: &System, way: Way, updated: &mut bool) -> Result<(
             let r = Release::get(app, "yt-dlp/FFmpeg-Builds", Some("latest")).await?;
             fetch(app, &r.asset(name)?, &file, "ffmpeg").await?;
             // Only the two programs, without the folders around them.
-            let out = Process::new("tar")
-                .args(["-xJf", "file", "--strip-components=2", "--wildcards", "*/bin/ffmpeg", "*/bin/ffprobe"])
-                .current_dir(&temp.0)
-                .stdin(Stdio::null())
-                .kill_on_drop(true)
-                .output()
-                .await
-                .context("tar")?;
+            let mut tar = Process::new("tar");
+            tar.args([
+                "-xJf",
+                "file",
+                "--strip-components=2",
+                "--wildcards",
+                "*/bin/ffmpeg",
+                "*/bin/ffprobe",
+            ])
+            .current_dir(&temp.0);
+            let out = process::run(&mut tar, MAX_RUN).await?;
             if !out.status.success() {
                 bail!("arsip ffmpeg tidak bisa dibuka, butuh tar dan xz di mesin ini");
             }
@@ -525,7 +556,8 @@ async fn follow(app: &App, s: &System, way: Way, updated: &mut bool) -> Result<(
             };
             let to = language_dir(&list).context("folder bahasa tesseract tidak diketahui")?;
             let to = Part(to.join("ind.traineddata.tmp"));
-            std::fs::write(&to.0, "").context("bot tidak boleh menulis di folder bahasa tesseract")?;
+            std::fs::write(&to.0, "")
+                .context("bot tidak boleh menulis di folder bahasa tesseract")?;
             let a = Asset { url: IND_URL.into(), size: 1_200_000, sha256: IND_SHA256.into() };
             fetch(app, &a, &to.0, "ind").await?;
             tokio::fs::rename(&to.0, to.0.with_extension("")).await?;
@@ -572,8 +604,6 @@ async fn install_all(app: &App, auto: bool, say: Option<mpsc::Sender<String>>) -
             }
             match check(app, dep).await {
                 State::Ready(v) => got = Some(v),
-                // The newest there is.
-                State::Old(v) if before == State::Old(v.clone()) && dep == YtDlp => got = Some(v),
                 _ => {
                     errors.push("sudah dipasang, tapi belum berfungsi".into());
                     continue;
@@ -584,11 +614,8 @@ async fn install_all(app: &App, auto: bool, say: Option<mpsc::Sender<String>>) -
         match got {
             Some(v) => {
                 app.store.remove(NS, &key)?;
-                // Nothing newer: not worth a message.
-                if before != State::Old(v.clone()) {
-                    info!("{} {v} terpasang", dep.label());
-                    done.push((dep, Ok(v)));
-                }
+                info!("{} {v} terpasang", dep.label());
+                done.push((dep, Ok(v)));
             }
             None => {
                 app.store.set(NS, &key, &now)?;
@@ -605,7 +632,9 @@ fn describe(done: &Done) -> Text {
     let mut text = Text::new().title("🧰 Program pendukung");
     for (dep, result) in done {
         text = text.line(match result {
-            Ok(v) if v.starts_with(|c: char| c.is_ascii_digit()) => format!("✅ {} {v} terpasang", dep.label()),
+            Ok(v) if v.starts_with(|c: char| c.is_ascii_digit()) => {
+                format!("✅ {} {v} terpasang", dep.label())
+            }
             Ok(_) => format!("✅ {} terpasang", dep.label()),
             Err(e) => format!("⚠️ {} belum terpasang: {e}", dep.label()),
         });
@@ -614,18 +643,29 @@ fn describe(done: &Done) -> Text {
 }
 
 async fn overview(app: &App) -> View {
-    let s = System::detect().await;
     let mut text = Text::new().title("🧰 Program pendukung");
     let mut lacking = false;
-    for dep in ALL {
-        let line = match check(app, dep).await {
+    let look = |i: usize| check(app, ALL[i]);
+    // All at once: each of these programs takes a moment to start.
+    let (s, a, b, c, d, e, f, g) = tokio::join!(
+        System::detect(),
+        look(0),
+        look(1),
+        look(2),
+        look(3),
+        look(4),
+        look(5),
+        look(6),
+    );
+    for (dep, state) in ALL.into_iter().zip([a, b, c, d, e, f, g]) {
+        let line = match state {
             State::Skip => continue,
             State::Ready(_) if dep == Indonesian => continue,
             State::Ready(v) => format!("✅ {}: {v}", dep.label()),
             other => {
                 lacking = true;
                 let what = match other {
-                    State::Old(v) => format!("{v}, perlu diperbarui"),
+                    State::Old(v) => format!("{v}, ada yang lebih baru"),
                     _ => format!("belum ada ({})", dep.purpose()),
                 };
                 let hand = match ways(dep, &s).is_empty() {
@@ -665,7 +705,8 @@ async fn deps(c: &Ctx) -> Result<()> {
             let app = c.app.clone();
             let work = tokio::spawn(async move { install_all(&app, false, Some(tx)).await });
             while let Some(step) = steps.recv().await {
-                c.say(step).await?;
+                // The work goes on, and its result counts, whether or not this can be shown.
+                let _ = c.say(step).await;
             }
             let done = work.await??;
             if done.is_empty() {
@@ -683,7 +724,9 @@ async fn press(p: &Press) -> Result<Answer> {
             let app = p.app.clone();
             tokio::spawn(async move {
                 let text = match install_all(&app, false, None).await {
-                    Ok(done) if done.is_empty() => Text::new().line("✅ Semua program pendukung sudah terpasang"),
+                    Ok(done) if done.is_empty() => {
+                        Text::new().line("✅ Semua program pendukung sudah terpasang")
+                    }
                     Ok(done) => describe(&done),
                     Err(e) => Text::new().line(format!("❌ {e:#}")),
                 };
@@ -691,7 +734,9 @@ async fn press(p: &Press) -> Result<Answer> {
                     warn!("{e:#}");
                 }
             });
-            Ok(Answer::View(View::html("⚙️ Memasang. Bisa beberapa menit, dan hasilnya dikabarkan.")))
+            Ok(Answer::View(View::html(
+                "⚙️ Memasang. Bisa beberapa menit, dan hasilnya dikabarkan.",
+            )))
         }
         to => {
             p.app.store.set(NS, "auto", &(to == "on"))?;
@@ -720,15 +765,20 @@ mod tests {
         assert!(ways(Tesseract, &user).is_empty() && ways(Poppler, &user).is_empty());
         assert_eq!(by_hand(Poppler, &user), "jalankan: sudo apt-get install -y poppler-utils");
 
-        let alpine = System { musl: true, arch: "aarch64", ..system(Some(Manager::Apk), Rights::Direct) };
+        let alpine =
+            System { musl: true, arch: "aarch64", ..system(Some(Manager::Apk), Rights::Direct) };
         assert_eq!(ways(YtDlp, &alpine), [Way::YtDlp("yt-dlp_musllinux_aarch64")]);
         assert_eq!(ways(Js, &alpine), [Way::Packages(&["nodejs"])]);
 
-        let termux = System { android: true, arch: "aarch64", ..system(Some(Manager::Pkg), Rights::Direct) };
+        let termux =
+            System { android: true, arch: "aarch64", ..system(Some(Manager::Pkg), Rights::Direct) };
         assert_eq!(ways(YtDlp, &termux), [Way::Packages(&["python-yt-dlp", "yt-dlp-ejs"])]);
         assert_eq!(ways(Indonesian, &termux), [Way::Language]);
         let as_root = System { rights: Rights::No, ..termux.clone() };
-        assert!(ways(Ffmpeg, &as_root).is_empty() && by_hand(Ffmpeg, &as_root).contains("pkg install ffmpeg"));
+        assert!(
+            ways(Ffmpeg, &as_root).is_empty()
+                && by_hand(Ffmpeg, &as_root).contains("pkg install ffmpeg")
+        );
         let bare = System { manager: None, rights: Rights::Direct, ..termux };
         assert!(ways(Ffmpeg, &bare).is_empty() && by_hand(Ffmpeg, &bare).contains("Termux"));
     }
@@ -740,7 +790,12 @@ mod tests {
         assert_eq!(language_dir("List of available languages (2):\neng"), None);
     }
 
-    fn release(repo: &str, tag: &str, name: &str, file: &[u8]) -> Vec<(&'static str, u16, Vec<u8>)> {
+    fn release(
+        repo: &str,
+        tag: &str,
+        name: &str,
+        file: &[u8],
+    ) -> Vec<(&'static str, u16, Vec<u8>)> {
         use sha2::Digest;
         let hash: String = sha2::Sha256::digest(file).iter().map(|b| format!("{b:02x}")).collect();
         let path = format!("github.com/{repo}/releases/download/{tag}/{name}");
@@ -767,7 +822,10 @@ mod tests {
         for p in ["ffmpeg", "ffprobe", "ffplay"] {
             std::fs::write(inner.join(p), program).unwrap();
         }
-        let tar = std::process::Command::new("tar").args(["-cJf", "a.tar.xz", "ffmpeg-master"]).current_dir(d.path()).status();
+        let tar = std::process::Command::new("tar")
+            .args(["-cJf", "a.tar.xz", "ffmpeg-master"])
+            .current_dir(d.path())
+            .status();
         assert!(tar.unwrap().success());
         let ffmpeg = std::fs::read(d.path().join("a.tar.xz")).unwrap();
 
@@ -781,7 +839,8 @@ mod tests {
         }
         let list = || {
             let dir = std::fs::read_dir(bin(&s.app.config.data_dir)).unwrap();
-            let mut l: Vec<_> = dir.map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+            let mut l: Vec<_> =
+                dir.map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
             l.sort();
             l
         };
@@ -801,8 +860,27 @@ mod tests {
         let s = system(Some(Manager::Apt), Rights::Direct);
         let line = |l: &str| ["sh", "-c", l].map(String::from);
         command(&s, &line("test $DEBIAN_FRONTEND = noninteractive")).await.unwrap();
-        let e = command(&s, &line("echo mulai; echo 'E: Unable to locate package x' >&2; exit 100")).await;
+        let e =
+            command(&s, &line("echo mulai; echo 'E: Unable to locate package x' >&2; exit 100"))
+                .await;
         assert_eq!(e.unwrap_err().to_string(), "E: Unable to locate package x");
+    }
+
+    #[test]
+    fn age_alone_is_not_outdated() {
+        let now: jiff::Zoned = "2027-01-01T06:20[Asia/Jakarta]".parse().unwrap();
+        // 20 days old, and still the newest.
+        assert!(!outdated("2026.12.12", Some("2026.12.12"), true, &now));
+        assert!(!outdated("2026.12.20.1234", Some("2026.12.12"), true, &now), "a nightly");
+        assert!(outdated("2026.12.06", Some("2026.12.12"), true, &now));
+        // One of the distribution only when it is really old.
+        assert!(!outdated("2026.12.06", Some("2026.12.12"), false, &now));
+        assert!(outdated("2026.08.01", Some("2026.12.12"), false, &now));
+        assert!(!outdated("2026.08.01", Some("2026.08.01"), false, &now));
+        // GitHub does not answer.
+        assert!(
+            !outdated("2026.12.06", None, true, &now) && outdated("2026.08.01", None, true, &now)
+        );
     }
 
     /// Changes this machine: `cargo test really_installs -- --ignored --nocapture`

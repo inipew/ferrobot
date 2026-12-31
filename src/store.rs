@@ -1,20 +1,81 @@
 //! Small persistent key-value store: namespace -> key -> JSON value.
+//!
+//! Everything is answered from memory. A thread of its own writes changes to the file shortly
+//! after they are made, several at once if they come quickly: waiting for the disk takes long
+//! on a phone, and must hold up neither the bot nor other readers.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
+use tracing::error;
 
-use crate::util::write_private;
+use crate::util::{lock, write_private};
+
+/// How long changes are collected before they are written.
+const COLLECT: Duration = Duration::from_millis(200);
 
 type Data = BTreeMap<String, BTreeMap<String, Value>>;
 
 pub struct Store {
+    inner: Arc<Inner>,
+    writer: Option<std::thread::JoinHandle<()>>,
+}
+
+struct Inner {
     path: PathBuf,
     data: Mutex<Data>,
+    state: Mutex<State>,
+    wake: Condvar,
+    /// One writer at a time, so that an older state never replaces a newer one.
+    writing: Mutex<()>,
+}
+
+#[derive(Default)]
+struct State {
+    dirty: bool,
+    stop: bool,
+    /// Why the last attempt to write failed. The next change reports it.
+    failed: Option<String>,
+}
+
+impl Inner {
+    fn write(&self) -> Result<()> {
+        let _turn = lock(&self.writing);
+        if !std::mem::take(&mut lock(&self.state).dirty) {
+            return Ok(());
+        }
+        // Only this holds up others; the slow part comes after.
+        let bytes = serde_json::to_vec(&*lock(&self.data))?;
+        let done = write_private(&self.path, &bytes);
+        let mut state = lock(&self.state);
+        state.failed = done.as_ref().err().map(|e| format!("{e:#}"));
+        state.dirty |= done.is_err();
+        done
+    }
+
+    fn work(&self) {
+        loop {
+            let mut state = lock(&self.state);
+            while !state.dirty && !state.stop {
+                state = self.wake.wait(state).unwrap_or_else(|e| e.into_inner());
+            }
+            if state.stop {
+                return;
+            }
+            drop(state);
+            std::thread::sleep(COLLECT);
+            if let Err(e) = self.write() {
+                error!("data tidak bisa disimpan: {e:#}");
+                // A full disk does not empty itself within milliseconds.
+                std::thread::sleep(Duration::from_secs(5));
+            }
+        }
+    }
 }
 
 impl Store {
@@ -25,23 +86,53 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Data::new(),
             Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
         };
-        Ok(Self { path, data: Mutex::new(data) })
+        let inner = Arc::new(Inner {
+            path,
+            data: Mutex::new(data),
+            state: Mutex::default(),
+            wake: Condvar::new(),
+            writing: Mutex::new(()),
+        });
+        let own = inner.clone();
+        let writer = std::thread::Builder::new().name("store".into()).spawn(move || own.work())?;
+        Ok(Self { inner, writer: Some(writer) })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Data> {
-        self.data.lock().unwrap_or_else(|e| e.into_inner())
+        lock(&self.inner.data)
+    }
+
+    /// To be called after a change, without holding the data.
+    fn changed(&self) -> Result<()> {
+        let mut state = lock(&self.inner.state);
+        state.dirty = true;
+        self.inner.wake.notify_one();
+        match state.failed.take() {
+            Some(e) => Err(anyhow!("data tidak bisa disimpan: {e}")),
+            None => Ok(()),
+        }
+    }
+
+    /// Writes what has not been written yet, and waits for it.
+    pub fn flush(&self) -> Result<()> {
+        self.inner.write()
     }
 
     pub fn get<T: DeserializeOwned>(&self, ns: &str, key: &str) -> Option<T> {
-        let v = self.lock().get(ns)?.get(key)?.clone();
-        serde_json::from_value(v).ok()
+        T::deserialize(self.lock().get(ns)?.get(key)?).ok()
     }
 
     pub fn set<T: Serialize>(&self, ns: &str, key: &str, value: &T) -> Result<()> {
         let value = serde_json::to_value(value)?;
-        let mut d = self.lock();
-        d.entry(ns.into()).or_default().insert(key.into(), value);
-        self.save(&d)
+        {
+            let mut d = self.lock();
+            match d.get_mut(ns) {
+                Some(m) if m.get(key) == Some(&value) => return Ok(()),
+                Some(m) => drop(m.insert(key.into(), value)),
+                None => drop(d.insert(ns.into(), BTreeMap::from([(key.into(), value)]))),
+            }
+        }
+        self.changed()
     }
 
     /// Changes a value in one step, starting from its default if it is missing.
@@ -49,26 +140,30 @@ impl Store {
     where
         T: Serialize + DeserializeOwned + Default,
     {
-        let mut d = self.lock();
-        let slot = d.entry(ns.into()).or_default().entry(key.into()).or_default();
-        let mut value: T = serde_json::from_value(slot.take()).unwrap_or_default();
-        change(&mut value);
-        *slot = serde_json::to_value(value)?;
-        self.save(&d)
+        {
+            let mut d = self.lock();
+            let old = d.get(ns).and_then(|m| m.get(key));
+            let mut value = old.and_then(|v| T::deserialize(v).ok()).unwrap_or_default();
+            change(&mut value);
+            let value = serde_json::to_value(value)?;
+            d.entry(ns.into()).or_default().insert(key.into(), value);
+        }
+        self.changed()
     }
 
     /// Returns whether the key existed.
     pub fn remove(&self, ns: &str, key: &str) -> Result<bool> {
-        let mut d = self.lock();
-        let Some(m) = d.get_mut(ns) else { return Ok(false) };
-        let had = m.remove(key).is_some();
-        if m.is_empty() {
-            d.remove(ns);
+        {
+            let mut d = self.lock();
+            let Some(m) = d.get_mut(ns) else { return Ok(false) };
+            if m.remove(key).is_none() {
+                return Ok(false);
+            }
+            if m.is_empty() {
+                d.remove(ns);
+            }
         }
-        if had {
-            self.save(&d)?;
-        }
-        Ok(had)
+        self.changed().map(|()| true)
     }
 
     pub fn keys(&self, ns: &str) -> Vec<String> {
@@ -86,25 +181,83 @@ impl Store {
     /// Replaces everything. The previous content is kept next to the file as `store.bak`.
     pub fn import(&self, data: Value) -> Result<()> {
         let new: Data = serde_json::from_value(data).context("isi backup tidak valid")?;
-        let mut d = self.lock();
-        write_private(&self.path.with_extension("bak"), &serde_json::to_vec_pretty(&*d)?)?;
-        self.save(&new)?;
-        *d = new;
-        Ok(())
+        let old = serde_json::to_vec(&*self.lock())?;
+        write_private(&self.inner.path.with_extension("bak"), &old)?;
+        *self.lock() = new;
+        self.changed()?;
+        self.flush()
     }
 
     /// Removes a whole namespace and returns how many entries it had.
     pub fn clear(&self, ns: &str) -> Result<usize> {
-        let mut d = self.lock();
-        let n = d.remove(ns).map_or(0, |m| m.len());
+        let n = self.lock().remove(ns).map_or(0, |m| m.len());
         if n > 0 {
-            self.save(&d)?;
+            self.changed()?;
         }
         Ok(n)
     }
 
-    fn save(&self, d: &Data) -> Result<()> {
-        write_private(&self.path, &serde_json::to_vec_pretty(d)?)
+    /// The first key, in order, that `f` picks. Unlike with `keys`, nothing is copied.
+    pub fn find(&self, ns: &str, f: impl Fn(&str) -> bool) -> Option<String> {
+        self.lock().get(ns)?.keys().find(|k| f(k)).cloned()
+    }
+
+    pub fn is_empty(&self, ns: &str) -> bool {
+        !self.lock().contains_key(ns)
+    }
+
+    /// The next free number, as a key for a namespace whose entries the user picks by number.
+    pub fn number(&self, ns: &str) -> Result<String> {
+        let mut n = 0u32;
+        self.update("counter", ns, |last: &mut u32| {
+            *last += 1;
+            n = *last;
+        })?;
+        Ok(n.to_string())
+    }
+
+    /// Entries of such a namespace, by number. As text, 10 would come before 2.
+    pub fn numbered<T: DeserializeOwned>(&self, ns: &str) -> Vec<(String, T)> {
+        let d = self.lock();
+        let read = |(k, v): (&String, &Value)| Some((k.clone(), T::deserialize(v).ok()?));
+        let mut all: Vec<_> = d.get(ns).into_iter().flatten().filter_map(read).collect();
+        drop(d);
+        all.sort_by_key(|(k, _)| k.parse().unwrap_or(u32::MAX));
+        all
+    }
+
+    /// Removes the entries that `keep` does not want, and those that cannot be read.
+    pub fn retain<T: DeserializeOwned>(
+        &self,
+        ns: &str,
+        keep: impl Fn(&str, T) -> bool,
+    ) -> Result<()> {
+        {
+            let mut d = self.lock();
+            let Some(m) = d.get_mut(ns) else { return Ok(()) };
+            let before = m.len();
+            m.retain(|k, v| T::deserialize(&*v).is_ok_and(|v| keep(k, v)));
+            if m.len() == before {
+                return Ok(());
+            }
+            if m.is_empty() {
+                d.remove(ns);
+            }
+        }
+        self.changed()
+    }
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        lock(&self.inner.state).stop = true;
+        self.inner.wake.notify_one();
+        if let Some(w) = self.writer.take() {
+            let _ = w.join();
+        }
+        if let Err(e) = self.flush() {
+            error!("data tidak bisa disimpan: {e:#}");
+        }
     }
 }
 
@@ -113,13 +266,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn numbers_and_cleaning() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(dir.path().join("s.json")).unwrap();
+        for _ in 0..11 {
+            let n = s.number("x").unwrap();
+            s.set("x", &n, &n).unwrap();
+        }
+        let keys: Vec<_> = s.numbered::<String>("x").into_iter().map(|(k, _)| k).collect();
+        assert_eq!((keys[1].as_str(), keys[10].as_str()), ("2", "11"));
+        assert_eq!(s.find("x", |k| k.len() == 2).as_deref(), Some("10"));
+        s.retain("x", |_, v: String| v == "3").unwrap();
+        assert_eq!(s.keys("x"), ["3"]);
+        s.retain("x", |_, _: String| false).unwrap();
+        assert!(s.is_empty("x"));
+    }
+
+    #[test]
     fn roundtrip() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("s.json");
         let s = Store::open(p.clone()).unwrap();
         s.set("notes:1", "hai", &"halo").unwrap();
         s.set("notes:1", "b", &3).unwrap();
-        let s = Store::open(p).unwrap();
+        drop(s);
+        let s = Store::open(p.clone()).unwrap();
         assert_eq!(s.get::<String>("notes:1", "hai").as_deref(), Some("halo"));
         assert_eq!(s.keys("notes:1"), ["b", "hai"]);
         assert!(s.remove("notes:1", "b").unwrap());
@@ -131,5 +302,31 @@ mod tests {
         assert!(s.import(serde_json::json!([1])).is_err());
         s.import(backup).unwrap();
         assert!(s.has("notes:1", "hai"));
+    }
+
+    #[test]
+    fn changes_reach_the_file_soon_and_failures_are_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("sub/s.json");
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        let s = Store::open(p.clone()).unwrap();
+        for i in 0..100 {
+            s.set("a", "n", &i).unwrap();
+        }
+        let saved = || std::fs::read_to_string(&p).is_ok_and(|t| t.contains("99"));
+        for _ in 0..100 {
+            if saved() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(saved());
+        std::fs::remove_dir_all(dir.path().join("sub")).unwrap();
+        s.set("a", "n", &1).unwrap();
+        assert!(s.flush().is_err());
+        assert!(s.set("a", "n", &2).is_err(), "the owner hears about it");
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        s.flush().unwrap();
+        assert_eq!(s.get::<i32>("a", "n"), Some(2));
     }
 }

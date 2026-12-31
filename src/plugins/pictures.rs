@@ -1,15 +1,14 @@
 use std::collections::HashMap;
-use std::io::Cursor;
 
 use anyhow::{Context, Result, bail};
-use grammers_client::media::{Media, Uploaded};
+use grammers_client::media::Media;
 use grammers_client::message::{InputMessage, Message};
 use grammers_client::peer::Peer;
 use grammers_client::tl;
 use grammers_session::types::PeerId;
 
-use super::files::protected;
-use super::stickers::{convert_image, fetch, sticker_media};
+use super::files::{fetch, may_save, put};
+use super::stickers::{convert_image, sticker_media};
 use crate::cmd;
 use crate::ctx::{Ctx, peer_name, reply_id_of};
 use crate::draw::{self, Look, Quote};
@@ -35,7 +34,13 @@ impl Plugin for Pictures {
                 "Jadikan pesan yang di-reply sticker kutipan; 3 berarti tiga pesan mulai dari situ. foto: kirim sebagai gambar PNG",
                 quote
             ),
-            cmd!(Owner, ["meme"], "<atas> | <bawah>", "Tulis teks meme di foto atau sticker yang di-reply", meme),
+            cmd!(
+                Owner,
+                ["meme"],
+                "<atas> | <bawah>",
+                "Tulis teks meme di foto atau sticker yang di-reply",
+                meme
+            ),
             cmd!(
                 Owner,
                 ["qr"],
@@ -64,8 +69,13 @@ fn styled(text: &str, entities: &[tl::enums::MessageEntity]) -> Vec<(String, Loo
                 E::Bold(_) => look.bold = true,
                 E::Italic(_) => look.italic = true,
                 E::Code(_) | E::Pre(_) => look.code = true,
-                E::Url(_) | E::TextUrl(_) | E::Mention(_) | E::MentionName(_) | E::Hashtag(_)
-                | E::Email(_) | E::BotCommand(_) => look.link = true,
+                E::Url(_)
+                | E::TextUrl(_)
+                | E::Mention(_)
+                | E::MentionName(_)
+                | E::Hashtag(_)
+                | E::Email(_)
+                | E::BotCommand(_) => look.link = true,
                 // Someone hid this on purpose; a picture has no way to reveal it on tap.
                 E::Spoiler(_) => hidden = true,
                 _ => {}
@@ -128,6 +138,7 @@ async fn author(c: &Ctx, m: &Message) -> Result<(String, i64, Option<Peer>)> {
 
 async fn quote(c: &Ctx) -> Result<()> {
     let first = c.need_reply().await?;
+    may_save(&c.app, &first)?;
     let (mut count, mut as_photo) = (1, false);
     for w in c.args.split_whitespace() {
         match w.parse::<usize>() {
@@ -182,7 +193,8 @@ async fn quote(c: &Ctx) -> Result<()> {
         let reply = match reply_id_of(m) {
             Some(_) => match m.get_reply().await {
                 Ok(Some(r)) => {
-                    let text = if r.text().is_empty() { kind_of(&r).into() } else { r.text().into() };
+                    let text =
+                        if r.text().is_empty() { kind_of(&r).into() } else { r.text().into() };
                     Some((author(c, &r).await?.0, text))
                 }
                 _ => None,
@@ -200,30 +212,18 @@ async fn quote(c: &Ctx) -> Result<()> {
     }
     let png = tokio::task::spawn_blocking(move || draw::png(draw::quote(&items)?)).await??;
     let msg = if as_photo {
-        InputMessage::new().text("").file(put(c, png, "quote.png").await?)
+        InputMessage::new().text("").file(put(c, &png, "quote.png").await?)
     } else {
         let s = convert_image(png).await?;
-        let up = put(c, s.bytes.clone(), "sticker.webp").await?;
+        let up = put(c, &s.bytes, "sticker.webp").await?;
         InputMessage::new().text("").media(sticker_media(up, &s, "image/webp", "💬"))
     };
-    finish(c, msg).await
-}
-
-async fn put(c: &Ctx, bytes: Vec<u8>, name: &str) -> Result<Uploaded> {
-    let n = bytes.len();
-    Ok(c.app.client.upload_stream(&mut Cursor::new(bytes), n, name.into()).await?)
-}
-
-async fn finish(c: &Ctx, msg: InputMessage) -> Result<()> {
-    c.app.client.send_message(c.chat().await?, msg.reply_to(c.anchor())).await?;
-    c.delete_command().await
+    c.answer(msg).await
 }
 
 /// The picture in a message, for tools that work on one.
 pub async fn picture(c: &Ctx, m: &Message) -> Result<(Vec<u8>, bool)> {
-    if protected(m) && !c.app.is_mine(m) {
-        bail!("pemilik chat itu melarang menyimpan konten");
-    }
+    may_save(&c.app, m)?;
     match m.media() {
         Some(x @ Media::Photo(_)) => Ok((fetch(c, &x, MAX_IMAGE).await?, false)),
         Some(Media::Sticker(s)) if s.document.mime_type() == Some("image/webp") => {
@@ -250,12 +250,12 @@ async fn meme(c: &Ctx) -> Result<()> {
     .await??;
     let msg = if sticker {
         let s = convert_image(img).await?;
-        let up = put(c, s.bytes.clone(), "sticker.webp").await?;
+        let up = put(c, &s.bytes, "sticker.webp").await?;
         InputMessage::new().text("").media(sticker_media(up, &s, "image/webp", "😂"))
     } else {
-        InputMessage::new().text("").photo(put(c, img, "meme.jpg").await?)
+        InputMessage::new().text("").photo(put(c, &img, "meme.jpg").await?)
     };
-    finish(c, msg).await
+    c.answer(msg).await
 }
 
 /// Fields of a merchant QR (EMV): two digits for the tag, two for the length, then the value.
@@ -300,8 +300,8 @@ async fn qr(c: &Ctx) -> Result<()> {
         bail!("tulis teksnya, atau reply ke gambar QR");
     }
     let png = tokio::task::spawn_blocking(move || draw::png(draw::qr(&text)?)).await??;
-    let up = put(c, png, "qr.png").await.context("tidak bisa mengunggah")?;
-    finish(c, InputMessage::new().text("").photo(up)).await
+    let up = put(c, &png, "qr.png").await.context("tidak bisa mengunggah")?;
+    c.answer(InputMessage::new().text("").photo(up)).await
 }
 
 #[cfg(test)]

@@ -26,6 +26,7 @@ use crate::plugin::{Answer, Press};
 use crate::plugins::whisper;
 use crate::session::FileSession;
 use crate::ui::{CLOSE, View, plain, truncate};
+use crate::util::lock;
 
 pub struct Assistant {
     pub client: Client,
@@ -43,9 +44,7 @@ pub struct Assistant {
 }
 
 fn message(app: &App, view: &View) -> Result<InputMessage> {
-    let mut m = InputMessage::new()
-        .html(guard(&view.html, app.config.prefix))
-        .link_preview(false);
+    let mut m = InputMessage::new().html(guard(&view.html, app.config.prefix)).link_preview(false);
     if let Some(k) = view.keys.markup()? {
         m = m.reply_markup(k);
     }
@@ -106,9 +105,12 @@ pub async fn connect(
         loop {
             tokio::select! {
                 _ = flush.tick() => {
-                    if let Err(e) = bot.session.flush() {
-                        warn!("{e}");
-                    }
+                    let session = bot.session.clone();
+                    tokio::task::spawn_blocking(move || {
+                        if let Err(e) = session.flush_due() {
+                            warn!("{e}");
+                        }
+                    });
                 }
                 u = stream.next() => match u {
                     Ok(u) => {
@@ -122,7 +124,11 @@ pub async fn connect(
                         };
                         tokio::spawn(on_update(app, bot.clone(), u, turn));
                     }
-                    Err(InvocationError::Dropped(_)) => return,
+                    Err(InvocationError::Dropped(why)) => {
+                        // Also the normal end, with a reason that says so.
+                        warn!("bot asisten berhenti: {why}");
+                        return;
+                    }
                     Err(e) => {
                         warn!("bot asisten: {e}");
                         tokio::time::sleep(Duration::from_secs(5)).await;
@@ -170,11 +176,7 @@ impl Assistant {
     /// The bot's chat as the account sees it.
     pub async fn peer(&self, app: &App) -> Result<PeerRef> {
         self.peer
-            .get_or_try_init(|| async {
-                let p = app.client.resolve_username(&self.username).await?;
-                let p = p.context("bot asisten tidak ditemukan")?;
-                p.to_ref().await.map_err(|e| anyhow!("{e}"))?.context("bot tidak bisa diakses")
-            })
+            .get_or_try_init(|| async { Ok(app.by_username(&self.username).await?.1) })
             .await
             .copied()
     }
@@ -190,8 +192,7 @@ impl Assistant {
         view.keys.markup()?;
         let bot = self.peer(app).await?;
         let query = format!("{:016x}", fastrand::u64(..));
-        let lock = || self.pending.lock().unwrap_or_else(|e| e.into_inner());
-        lock().insert(query.clone(), view.clone());
+        lock(&self.pending).insert(query.clone(), view.clone());
         let results = app
             .client
             .invoke(&tl::functions::messages::GetInlineBotResults {
@@ -202,7 +203,7 @@ impl Assistant {
                 offset: String::new(),
             })
             .await;
-        lock().remove(&query);
+        lock(&self.pending).remove(&query);
         let tl::enums::messages::BotResults::Results(r) = results?;
         let id = r.results.first().context("bot asisten tidak menjawab")?.id();
         let random_id = fastrand::i64(..);
@@ -252,13 +253,9 @@ impl Assistant {
     async fn on_query(&self, app: &App, q: InlineQuery, turn: u64) -> Result<()> {
         // Anyone can type "@bot ..." anywhere; only the owner's account gets an answer.
         let text = q.text();
-        let known = {
-            let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-            pending.get(text).cloned()
-        };
-        let view = if q.sender_id() != app.me.id {
-            None
-        } else if known.is_some() {
+        let mine = q.sender_id() == app.me.id;
+        let known = lock(&self.pending).get(text).filter(|_| mine).cloned();
+        let view = if !mine || known.is_some() {
             known
         } else {
             // Typed by hand, so there is a query for every few letters. Only the one after which
@@ -273,7 +270,7 @@ impl Assistant {
             Some(v) => {
                 let title = truncate(&plain(&v.html), 60);
                 vec![Article::new(title, message(app, &v)?)]
-            },
+            }
             None => vec![],
         };
         Ok(q.answer(results).private().cache_time(0).send().await?)

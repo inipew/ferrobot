@@ -1,22 +1,21 @@
 use std::fmt::Write;
 use std::path::Path;
-use std::process::Stdio;
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use grammers_client::media::Media;
 use grammers_client::message::{InputMessage, Message};
 use image::imageops::FilterType;
 use tokio::process::Command as Process;
 
 use super::archive::album;
-use super::files::{Scratch, describe, protected, save, upload};
+use super::files::{Scratch, describe, may_save, save, upload};
 use super::pictures::picture;
 use crate::ctx::{Ctx, split_first};
 use crate::plugin::{Command, Plugin};
 use crate::ui::Text;
 use crate::util::{esc, fmt_bytes, safe_file_name};
-use crate::{cmd, draw, imaging};
+use crate::{cmd, draw, imaging, process};
 
 const MAX_INPUT: u64 = 100 * 1024 * 1024;
 const MAX_RUN: Duration = Duration::from_secs(120);
@@ -53,7 +52,11 @@ fn pages(s: &str, count: usize, max: usize) -> Result<Vec<usize>> {
     let mut out = vec![];
     for part in s.split([',', ' ']).filter(|p| !p.is_empty()) {
         let (a, b) = part.split_once('-').unwrap_or((part, part));
-        let (a, b) = a.parse::<usize>().ok().zip(b.parse::<usize>().ok()).context("contoh halaman: 2-5,8")?;
+        let (a, b) = a
+            .parse::<usize>()
+            .ok()
+            .zip(b.parse::<usize>().ok())
+            .context("contoh halaman: 2-5,8")?;
         if a < 1 || a > b || b > count {
             bail!("halaman {part} tidak ada, PDF ini punya {count} halaman");
         }
@@ -67,17 +70,7 @@ fn pages(s: &str, count: usize, max: usize) -> Result<Vec<usize>> {
 
 /// Runs a program in `dir`. File names are ours, never those of a stranger.
 async fn run(dir: &Path, program: &str, args: &[&str]) -> Result<String> {
-    let run = Process::new(program)
-        .args(args)
-        .current_dir(dir)
-        .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .output();
-    let out = tokio::time::timeout(MAX_RUN, run).await.with_context(|| format!("{program} terlalu lama"))?;
-    let out = out.map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => anyhow!("{program} belum terpasang di mesin bot, coba deps pasang"),
-        _ => e.into(),
-    })?;
+    let out = process::run(Process::new(program).args(args).current_dir(dir), MAX_RUN).await?;
     if !out.status.success() {
         let errors = String::from_utf8_lossy(&out.stderr);
         if errors.contains("Incorrect password") {
@@ -98,9 +91,7 @@ fn pdf_of(m: &Message) -> Option<(Media, String, Option<u64>)> {
 }
 
 async fn fetch(c: &Ctx, m: &Message, to: &Path) -> Result<String> {
-    if protected(m) && !c.app.is_mine(m) {
-        bail!("pemilik chat itu melarang menyimpan konten");
-    }
+    may_save(&c.app, m)?;
     let (media, name, size) = pdf_of(m).context("reply ke file PDF")?;
     if size.is_none_or(|s| s > MAX_INPUT) {
         bail!("{name} terlalu besar, maksimal {}", fmt_bytes(MAX_INPUT));
@@ -117,13 +108,7 @@ fn field<'a>(info: &'a str, name: &str) -> Option<&'a str> {
 
 async fn send(c: &Ctx, path: &Path, name: &str, caption: &str) -> Result<()> {
     let up = upload(c, path, name).await?;
-    let msg = InputMessage::new()
-        .text(caption)
-        .document(up)
-        .mime_type("application/pdf")
-        .reply_to(c.anchor());
-    c.app.client.send_message(c.chat().await?, msg).await?;
-    c.delete_command().await
+    c.answer(InputMessage::new().text(caption).document(up).mime_type("application/pdf")).await
 }
 
 async fn pdf(c: &Ctx) -> Result<()> {
@@ -171,7 +156,9 @@ async fn pdf(c: &Ctx) -> Result<()> {
             }
             let text = String::from_utf8_lossy(&tokio::fs::read(&out).await?).into_owned();
             if text.trim().is_empty() {
-                bail!("tidak ada teks di situ, mungkin hasil scan. Coba pdf foto, lalu ocr di gambarnya");
+                bail!(
+                    "tidak ada teks di situ, mungkin hasil scan. Coba pdf foto, lalu ocr di gambarnya"
+                );
             }
             c.say(esc(text.trim())).await
         }
@@ -181,10 +168,22 @@ async fn pdf(c: &Ctx) -> Result<()> {
             for n in list {
                 let page = n.to_string();
                 // A fixed size: a page may claim to be kilometers wide.
-                let args = ["-f", &page, "-l", &page, "-singlefile", "-jpeg", "-scale-to", &side, "in.pdf", "page"];
+                let args = [
+                    "-f",
+                    &page,
+                    "-l",
+                    &page,
+                    "-singlefile",
+                    "-jpeg",
+                    "-scale-to",
+                    &side,
+                    "in.pdf",
+                    "page",
+                ];
                 run(&dir.0, "pdftoppm", &args).await?;
                 let up = upload(c, &dir.0.join("page.jpg"), &format!("{stem}-{n}.jpg")).await?;
-                let msg = InputMessage::new().text(format!("Halaman {n}")).photo(up).reply_to(c.anchor());
+                let msg =
+                    InputMessage::new().text(format!("Halaman {n}")).photo(up).reply_to(c.anchor());
                 c.app.client.send_message(c.chat().await?, msg).await?;
             }
             c.delete_command().await
@@ -199,7 +198,8 @@ async fn pdf(c: &Ctx) -> Result<()> {
                 let page = n.to_string();
                 let file = format!("p{n}.pdf");
                 if !parts.contains(&file) {
-                    run(&dir.0, "pdfseparate", &["-f", &page, "-l", &page, "in.pdf", "p%d.pdf"]).await?;
+                    run(&dir.0, "pdfseparate", &["-f", &page, "-l", &page, "in.pdf", "p%d.pdf"])
+                        .await?;
                 }
                 parts.push(file);
             }

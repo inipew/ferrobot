@@ -1,21 +1,21 @@
-use std::collections::BTreeMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use grammers_client::media::Media;
 use grammers_session::types::PeerRef;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Arc;
 use tracing::{info, warn};
 
+use super::files::fetch;
 use crate::app::App;
 use crate::cmd;
 use crate::ctx::{Ctx, split_first};
 use crate::dispatch::explain;
 use crate::plugin::{Command, Plugin};
+use crate::tasks::Single;
 use crate::ui::{Text, View};
 use crate::when::{self, Every, When};
 
@@ -31,7 +31,7 @@ const COMPLAIN: u32 = 3;
 
 #[derive(Default)]
 pub struct Backup {
-    busy: Arc<AtomicBool>,
+    job: Single,
 }
 
 /// When to make one, under `auto`.
@@ -77,18 +77,11 @@ impl Plugin for Backup {
 
     async fn on_tick(&self, app: &Arc<App>) -> Result<()> {
         let Some(auto) = app.store.get::<Auto>(NS, "auto") else { return Ok(()) };
-        let now = app.now();
-        if now.timestamp().as_second() < auto.at || self.busy.swap(true, Ordering::SeqCst) {
-            return Ok(());
+        if app.now().timestamp().as_second() >= auto.at {
+            // On its own: a slow upload must not hold up reminders.
+            let app = app.clone();
+            self.job.start("backup otomatis", async move { run_auto(&app, &auto).await });
         }
-        // On its own: a slow upload must not hold up reminders.
-        let (app, busy) = (app.clone(), self.busy.clone());
-        tokio::spawn(async move {
-            if let Err(e) = run_auto(&app, &auto).await {
-                warn!("backup otomatis: {e:#}");
-            }
-            busy.store(false, Ordering::SeqCst);
-        });
         Ok(())
     }
 }
@@ -131,13 +124,12 @@ async fn make(app: &App, state: &mut State) -> Result<bool> {
     // Creating the log chat is a change too, so that comes first.
     app.log_chat().await?;
     let a = archive(app)?;
-    let mut data = a.store.clone();
-    if let Some(all) = data.as_object_mut() {
-        // Its own schedule moves on every time.
-        all.remove(NS);
-    }
     let mut h = DefaultHasher::new();
-    (data.to_string(), &a.scripts).hash(&mut h);
+    // Without its own schedule, which moves on every time.
+    for (ns, v) in a.store.as_object().into_iter().flatten().filter(|(ns, _)| *ns != NS) {
+        (ns, v.to_string()).hash(&mut h);
+    }
+    a.scripts.hash(&mut h);
     let hash = h.finish();
     // The last one may have been lost together with the log chat, or deleted by hand.
     if hash == state.hash
@@ -203,7 +195,9 @@ async fn automatic(c: &Ctx, args: &str) -> Result<()> {
         .title("💾 Backup otomatis")
         .line(line)
         .when(failures > 0, |t| t.line(format!("⚠️ Gagal {failures} kali berturut-turut")))
-        .when(on, |t| t.hint(format!("{KEEP} yang terakhir disimpan. Dilewati kalau tidak ada perubahan.")));
+        .when(on, |t| {
+            t.hint(format!("{KEEP} yang terakhir disimpan. Dilewati kalau tidak ada perubahan."))
+        });
     c.show(text).await
 }
 
@@ -235,14 +229,7 @@ async fn restore(c: &Ctx) -> Result<()> {
     if doc.size().is_none_or(|s| s > MAX) {
         bail!("file terlalu besar");
     }
-    let mut bytes = vec![];
-    let mut it = c.app.client.iter_download(&doc);
-    while let Some(chunk) = it.next().await? {
-        bytes.extend(chunk);
-        if bytes.len() > MAX {
-            bail!("file terlalu besar");
-        }
-    }
+    let bytes = fetch(c, &doc, MAX).await?;
     let a: Archive = serde_json::from_slice(&bytes).context("itu bukan file backup Ferrobot")?;
     if a.format != FORMAT {
         bail!("format backup tidak dikenal: {}", a.format);
