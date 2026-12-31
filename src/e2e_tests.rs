@@ -807,7 +807,9 @@ async fn mentions_are_logged() {
     s.settle().await;
     let l = s.sent_to(LOG);
     assert_eq!(l.len(), 1);
-    assert!(l[0].contains("Budi di Grup Uji") && l[0].contains("cek <ini> dong"), "{}", l[0]);
+    assert!(l[0].contains("Dari: Budi (@budi)") && l[0].contains("cek <ini> dong"), "{}", l[0]);
+    // Without the helper bot the buttons are links.
+    assert!(l[0].contains("🔗 💬 Buka pesan"), "{}", l[0]);
     in_group_command(&s, 5, ".taglog sini").await;
     s.full(at(6, BUDI, "lagi"));
     s.settle().await;
@@ -875,4 +877,158 @@ async fn whispers_open_for_one_person() {
     };
     s.press(SARI, &data);
     s.until("by username", |w| w.toasts.iter().any(|t| t == "rahasia")).await;
+}
+
+#[tokio::test]
+async fn mention_cards_lead_to_the_message() {
+    let s = start().await.with_helper().await;
+    s.app.store.set("taglog", "on", &true).unwrap();
+    s.full(in_group(10, ME, "besok rapat jam 9"));
+    let mut m = replying(in_group(11, BUDI, "oke siap"), 10);
+    m.mentioned = true;
+    s.full(m);
+    s.until("card", |w| w.shown.len() == 1).await;
+    let (to, text, keys) = s.world.lock().unwrap().shown[0].clone();
+    assert_eq!(to, LOG);
+    for part in ["Pesanmu dibalas", "Dari: Budi (@budi)", "ID: 200", "Grup: Grup Uji", "besok rapat jam 9", "oke siap"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert_eq!(keys[0][0].1, "https://t.me/c/7000/11");
+    assert_eq!(keys[0][1].1, "https://t.me/c/7000/10");
+    assert_eq!(keys[1][0].1, "https://t.me/budi");
+    s.press(ME, &keys[2][0].1);
+    s.until("read", |w| w.read == [(GROUP, 11)]).await;
+    s.press(ME, &keys[2][1].1);
+    s.until("muted", |w| w.toasts.iter().any(|t| t.contains("tidak dicatat lagi"))).await;
+    let mut m = in_group(12, BUDI, "halo");
+    m.mentioned = true;
+    s.full(m);
+    s.settle().await;
+    assert_eq!(s.world.lock().unwrap().shown.len(), 1);
+}
+
+#[tokio::test]
+async fn quotes_become_stickers() {
+    let s = start().await;
+    s.full(in_group(10, BUDI, "satu"));
+    s.full(in_group(11, SARI, "dua 🎉"));
+    s.full(replying(in_group(12, ME, ".q"), 10));
+    s.until("sticker", |w| w.media.len() == 1 && w.deleted == [12]).await;
+    {
+        let w = s.world.lock().unwrap();
+        let x = &w.media[0];
+        assert_eq!(x.mime, "image/webp");
+        assert!(x.attributes.iter().any(|a| matches!(a, grammers_client::tl::enums::DocumentAttribute::Sticker(_))));
+        let img = image::load_from_memory(&x.bytes).unwrap();
+        assert_eq!(img.width().max(img.height()), 512);
+    }
+    s.full(replying(in_group(13, ME, ".q foto"), 11));
+    s.until("picture", |w| w.media.len() == 2).await;
+    assert!(s.world.lock().unwrap().media[1].bytes.starts_with(b"\x89PNG"));
+}
+
+#[tokio::test]
+async fn memes_and_qr_codes() {
+    let s = start().await;
+    let file = picture();
+    let mut m = message(20, ME, false, "");
+    m.media = Some(document(1, "image/png", file.len(), vec![]));
+    s.world.lock().unwrap().file = file;
+    s.full(m);
+    s.full(replying(message(21, ME, false, ".meme atas | bawah"), 20));
+    s.until("meme", |w| w.media.len() == 1).await;
+    assert!(s.world.lock().unwrap().media[0].photo);
+
+    s.full(message(22, ME, false, ".qr 0002015907Toko Pw6007Bandung"));
+    s.until("qr", |w| w.media.len() == 2).await;
+    {
+        let mut w = s.world.lock().unwrap();
+        w.file = w.media[1].bytes.clone();
+    }
+    s.full(replying(message(23, ME, false, ".qr"), 20));
+    s.until("read", |w| w.edits.last().is_some_and(|e| e.contains("Merchant: Toko Pw"))).await;
+}
+
+#[tokio::test]
+async fn whole_packs_are_copied() {
+    let s = start().await;
+    s.world.lock().unwrap().foreign_pack = 53;
+    let mut m = message(20, ME, false, "");
+    let grammers_client::tl::enums::DocumentAttribute::Sticker(mut a) = sticker_attribute("😺") else { panic!() };
+    a.stickerset = grammers_client::tl::types::InputStickerSetId { id: 1, access_hash: 1 }.into();
+    m.media = Some(document(1, "image/webp", 10, vec![a.into()]));
+    s.full(m);
+    s.full(replying(message(21, ME, false, ".kangpack"), 20));
+    s.until("copied", |w| w.edits.last().is_some_and(|e| e.contains("53 sticker disalin"))).await;
+    let w = s.world.lock().unwrap();
+    let (title, emoji) = w.packs.values().next().unwrap();
+    assert_eq!((title.as_str(), emoji.len()), ("Kucing", 53));
+    assert_eq!(emoji[..3], ["😺", "😺", "🤔"]);
+}
+
+/// A short clip with picture and sound, or `None` without ffmpeg.
+fn clip() -> Option<Vec<u8>> {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("a.mp4");
+    let ok = std::process::Command::new("ffmpeg")
+        .args(["-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=25:d=4"])
+        .args(["-f", "lavfi", "-i", "sine=d=4", "-vf", "scale=641:361", "-pix_fmt", "yuv444p", "-c:a", "aac"])
+        .arg(&path)
+        .status()
+        .ok()?;
+    ok.success().then(|| std::fs::read(&path).unwrap())
+}
+
+#[tokio::test]
+async fn clips_are_cut_and_converted() {
+    use grammers_client::tl::enums::DocumentAttribute as A;
+    let Some(file) = clip() else {
+        eprintln!("ffmpeg missing, skipped");
+        return;
+    };
+    let s = start().await;
+    let mut m = message(20, ME, false, "");
+    m.media = Some(document(1, "video/mp4", file.len(), vec![]));
+    s.world.lock().unwrap().file = file;
+    s.full(m);
+    let video = |w: &crate::testserver::World, i: usize| {
+        w.media[i]
+            .attributes
+            .iter()
+            .find_map(|a| match a {
+                A::Video(v) => Some((v.duration, v.w, v.h, v.round_message)),
+                _ => None,
+            })
+            .unwrap()
+    };
+    for (n, text) in [".trim 0:01 0:03", ".bulat", ".gif", ".audio", ".voice", ".frame 0:02"].iter().enumerate() {
+        s.full(replying(message(30 + n as i32, ME, false, text), 20));
+        s.until_slow(text, |w| w.media.len() == n + 1).await;
+    }
+    {
+        let w = s.world.lock().unwrap();
+        // Odd sizes become even, which the codec needs.
+        let (d, width, height, round) = video(&w, 0);
+        assert!((d - 2.0).abs() < 0.2 && (width, height) == (640, 360) && !round, "{d} {width}x{height}");
+        assert!(w.media[0].thumb.as_ref().unwrap().starts_with(&[0xff, 0xd8]));
+        let (_, width, height, round) = video(&w, 1);
+        assert!((width, height) == (384, 384) && round);
+        assert_eq!(video(&w, 2).1, 480);
+        assert_eq!(w.media[3].mime, "audio/mpeg");
+        assert!(w.media[4].bytes.starts_with(b"OggS"));
+        assert!(w.media[4].attributes.iter().any(|a| matches!(a, A::Audio(x) if x.voice && x.duration == 4)));
+        assert!(w.media[5].photo && w.media[5].bytes.starts_with(b"\x89PNG"));
+    }
+    s.full(replying(message(40, ME, false, ".mediainfo"), 20));
+    s.until("info", |w| w.edits.last().is_some_and(|e| e.contains("Resolusi: 641×361") && e.contains("aac"))).await;
+    s.full(replying(message(41, ME, false, ".trim 0:10 0:20"), 20));
+    s.until("too late", |w| w.edits.last().is_some_and(|e| e.contains("hanya 4s"))).await;
+    // Nothing is left behind.
+    s.settle().await;
+    let left: Vec<_> = std::fs::read_dir(&s.app.config.data_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.starts_with("tmp-"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
 }

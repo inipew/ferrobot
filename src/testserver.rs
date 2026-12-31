@@ -55,6 +55,13 @@ pub struct World {
     pub file: Vec<u8>,
     pub uploaded: Vec<u8>,
     pub uploaded_mime: String,
+    uploads: HashMap<i64, Vec<u8>>,
+    /// Files sent as messages.
+    pub media: Vec<Sent>,
+    /// `(channel, up to this message)`
+    pub read: Vec<(i64, i32)>,
+    /// How many stickers the pack of other people has.
+    pub foreign_pack: i64,
     pub unhandled: Vec<u32>,
     /// `(user, rights)` of every change in the group.
     pub banned: Vec<(i64, tl::types::ChatBannedRights)>,
@@ -92,6 +99,14 @@ pub struct World {
     waiting: Option<i64>,
     to_user: Option<mpsc::UnboundedSender<Vec<u8>>>,
     to_bot: Option<mpsc::UnboundedSender<Vec<u8>>>,
+}
+
+pub struct Sent {
+    pub bytes: Vec<u8>,
+    pub photo: bool,
+    pub mime: String,
+    pub attributes: Vec<tl::enums::DocumentAttribute>,
+    pub thumb: Option<Vec<u8>>,
 }
 
 /// Rows of `(label, data or link)`.
@@ -525,6 +540,28 @@ impl World {
             }
             f::messages::SendMedia::CONSTRUCTOR_ID => {
                 let r = call!(f::messages::SendMedia);
+                let bytes_of = |f: &tl::enums::InputFile| match f {
+                    tl::enums::InputFile::File(f) => self.uploads[&f.id].clone(),
+                    other => panic!("{other:?}"),
+                };
+                let sent = match &r.media {
+                    tl::enums::InputMedia::UploadedDocument(d) => Some(Sent {
+                        bytes: bytes_of(&d.file),
+                        photo: false,
+                        mime: d.mime_type.clone(),
+                        attributes: d.attributes.clone(),
+                        thumb: d.thumb.as_ref().map(bytes_of),
+                    }),
+                    tl::enums::InputMedia::UploadedPhoto(p) => Some(Sent {
+                        bytes: bytes_of(&p.file),
+                        photo: true,
+                        mime: String::new(),
+                        attributes: vec![],
+                        thumb: None,
+                    }),
+                    _ => None,
+                };
+                self.media.extend(sent);
                 let id = match &r.media {
                     tl::enums::InputMedia::Document(d) => match &d.id {
                         tl::enums::InputDocument::Document(d) => d.id,
@@ -789,6 +826,39 @@ impl World {
                     users: vec![],
                 })))
             }
+            f::channels::ReadHistory::CONSTRUCTOR_ID => {
+                let r = call!(f::channels::ReadHistory);
+                let tl::enums::InputChannel::Channel(c) = r.channel else { panic!() };
+                self.read.push((c.channel_id, r.max_id));
+                Ok(bytes(&true))
+            }
+            f::messages::GetStickerSet::CONSTRUCTOR_ID => {
+                let mut buf = vec![];
+                let mut b = |x: &[u8]| buf.extend_from_slice(x);
+                tl::types::StickerSet::CONSTRUCTOR_ID.serialize(&mut b);
+                0u32.serialize(&mut b);
+                1i64.serialize(&mut b);
+                1i64.serialize(&mut b);
+                "Kucing".to_string().serialize(&mut b);
+                "kucing".to_string().serialize(&mut b);
+                0i32.serialize(&mut b);
+                0i32.serialize(&mut b);
+                let documents = (1..=self.foreign_pack)
+                    .map(|id| match document(id, "image/webp", 9, vec![]) {
+                        tl::enums::MessageMedia::Document(d) => d.document.unwrap(),
+                        _ => unreachable!(),
+                    })
+                    .collect();
+                Ok(bytes(&tl::enums::messages::StickerSet::Set(tl::types::messages::StickerSet {
+                    set: tl::enums::StickerSet::from_bytes(&buf).unwrap(),
+                    packs: vec![
+                        tl::types::StickerPack { emoticon: "😺".into(), documents: vec![1, 2] }.into(),
+                        tl::types::StickerPack { emoticon: "😸".into(), documents: vec![2] }.into(),
+                    ],
+                    keywords: vec![],
+                    documents,
+                })))
+            }
             f::contacts::Block::CONSTRUCTOR_ID => {
                 let r = call!(f::contacts::Block);
                 self.blocked.push(Self::peer(&r.id));
@@ -809,6 +879,7 @@ impl World {
                 if r.file_part == 0 {
                     self.uploaded.clear();
                 }
+                self.uploads.entry(r.file_id).or_default().extend(&r.bytes);
                 self.uploaded.extend(r.bytes);
                 Ok(bytes(&true))
             }
@@ -838,8 +909,9 @@ impl World {
             }
             f::stickers::CreateStickerSet::CONSTRUCTOR_ID => {
                 let r = call!(f::stickers::CreateStickerSet);
-                let emoji = self.check_item(&r.stickers[0])?;
-                self.packs.insert(r.short_name, (r.title, vec![emoji]));
+                let emoji =
+                    r.stickers.iter().map(|x| self.check_item(x)).collect::<Result<Vec<_>, _>>()?;
+                self.packs.insert(r.short_name, (r.title, emoji));
                 Ok(bytes(&tl::enums::messages::StickerSet::NotModified))
             }
             other => {

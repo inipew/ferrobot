@@ -50,7 +50,9 @@ Tanpa bot, semua tetap jalan sebagai teks. Tombol hanya bereaksi ke akunmu.
 | filters | `filter` `filters` `stop` `stopall` |
 | afk | `afk` `afkset` |
 | pmpermit | `pmpermit` `setpm` `approve` `disapprove` `approved` `block` `unblock` |
-| stickers | `kang` `unkang` `setemoji` `pack` `getsticker` |
+| pictures | `q` `meme` `qr` |
+| clips | `trim` `compress` `audio` `voice` `gif` `bulat` `frame` `mediainfo` |
+| stickers | `kang` `kangpack` `unkang` `setemoji` `pack` `getsticker` |
 | files | `dl` `ul` `ls` |
 | misc | `id` `whois` `chatinfo` `tr` `react` `fsave` |
 | scripts | `eval` `install` `uninstall` `reload` |
@@ -91,8 +93,9 @@ Aksi: `hapus`, `warn`, `mute`, `mute 1h`, `kick`, `ban`.
 
 ## Asisten pribadi
 
-- `.taglog on`: mention dan reply ke kamu dari semua grup dicatat di chat log. `.taglog sini`
-  mengecualikan satu grup.
+- `.taglog on`: mention dan reply ke kamu dari semua grup dicatat di chat log, lengkap dengan pengirim,
+  waktu, pesanmu yang dibalas, dan tombol untuk membuka pesannya, menandai dibaca, atau membisukan grup
+  itu. `.taglog sini` mengecualikan satu grup.
 - `.remind 10m minum obat`, atau reply `.remind besok 08:00`. Dikirim lewat PM bot asisten dengan tombol
   tunda. **Tekan Start di bot itu sekali.** Tanpa bot, pengingat masuk ke Saved Messages sebagai pesan
   terjadwal, karena hanya itu yang memunculkan notifikasi.
@@ -136,10 +139,24 @@ Ringkasan AFK, catatan blokir, backup, `.logs`, dan salinan media untuk notes di
 
 ## Sticker
 
+- Reply `.kangpack` ke sticker untuk menyalin seluruh pack-nya
 - Reply `.kang` atau `.kang 😂` ke sticker, foto, GIF atau video. Pack dibuat otomatis, dan pack baru
   dimulai kalau yang lama penuh.
 - GIF dan video butuh `ffmpeg` dengan libvpx-vp9 di mesin bot. Yang lain tidak.
 - `.pack`, `.pack judul Koleksi Pew`, `.pack baru`, `.unkang`, `.getsticker`
+
+## Gambar, video dan audio
+
+- `.q`: sticker kutipan dari pesan yang di-reply, dengan foto profil dan pesan yang dibalas. `.q 3`
+  mengambil tiga pesan, `.q foto` mengirim PNG. Digambar di mesin bot, tidak lewat layanan luar.
+- `.meme atas | bawah`, `.qr teks`, dan reply `.qr` ke gambar untuk membacanya
+- `.trim 0:10 1:25`, `.compress kecil`, `.audio`, `.voice`, `.gif`, `.bulat`, `.frame 0:05`,
+  `.mediainfo`: butuh `ffmpeg` dan `ffprobe` dengan libx264, libmp3lame dan libopus. Bisa dibatalkan
+  dengan `.cancel`.
+
+Emoji berwarna dan huruf seperti Arab atau Mandarin di `.q` memakai font mesin. Di Ubuntu:
+`apt install fonts-noto-color-emoji fonts-noto-core fonts-noto-cjk`. Tanpa itu emoji tampil hitam-putih dan huruf-huruf tersebut kosong.
+Font bawaan di `assets/` (Open Sans, Noto Emoji) berlisensi OFL.
 
 ## Plugin tanpa compile ulang
 

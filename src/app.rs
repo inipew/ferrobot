@@ -236,6 +236,11 @@ impl App {
         self.with_log_chat(|to| async move { self.send(to, None, html, None).await.map(drop) }).await
     }
 
+    /// Like `log`, with buttons.
+    pub async fn log_view(&self, view: &View) -> Result<()> {
+        self.with_log_chat(|to| self.present(to, None, view)).await
+    }
+
     pub async fn log_file(&self, name: &str, bytes: &[u8]) -> Result<()> {
         self.with_log_chat(|to| async move {
             let up = self

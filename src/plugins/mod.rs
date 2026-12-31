@@ -3,6 +3,7 @@ use crate::plugin::Plugin;
 mod admin;
 mod afk;
 mod backup;
+mod clips;
 mod content;
 pub mod core;
 mod files;
@@ -18,6 +19,7 @@ mod profile;
 mod reminders;
 mod schedule;
 mod notes;
+mod pictures;
 mod pmpermit;
 pub mod scripts;
 mod shell;
@@ -50,6 +52,8 @@ pub fn all() -> Vec<Box<dyn Plugin>> {
         Box::new(filters::Filters::default()),
         Box::new(stickers::Stickers),
         Box::new(files::Files),
+        Box::new(clips::Clips),
+        Box::new(pictures::Pictures),
         Box::new(misc::Misc),
         Box::new(scripts::ScriptPlugin),
         Box::new(shell::Shell),

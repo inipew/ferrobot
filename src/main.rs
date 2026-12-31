@@ -3,6 +3,7 @@ mod assistant;
 mod config;
 mod ctx;
 mod dispatch;
+mod draw;
 mod groups;
 #[cfg(test)]
 mod dispatch_tests;

@@ -6,7 +6,7 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use grammers_client::media::Media;
+use grammers_client::media::{Media, Uploaded};
 use grammers_client::message::{InputMessage, Message};
 use grammers_client::peer::Peer;
 use grammers_client::tl;
@@ -117,7 +117,7 @@ async fn linked(c: &Ctx, place: Place, id: i32) -> Result<Message> {
 }
 
 /// Whether the chat's owner turned on "restrict saving content".
-fn protected(m: &Message) -> bool {
+pub fn protected(m: &Message) -> bool {
     let message = matches!(&m.raw, tl::enums::Message::Message(r) if r.noforwards);
     let chat = match m.peer() {
         Some(Peer::Channel(x)) => x.raw.noforwards,
@@ -148,9 +148,22 @@ async fn dl(c: &Ctx) -> Result<()> {
     let path = free_path(&dir, &name);
     let part = Part(path.with_file_name(format!("{name}.{}.part", c.msg.id())));
 
-    c.say(format!("⬇️ {}", esc(&name))).await?;
-    let mut file = tokio::fs::File::create(&part.0).await?;
-    let mut it = c.app.client.iter_download(&media);
+    let done = save(c, &media, &part.0, &name, total).await?;
+    tokio::fs::rename(&part.0, &path).await?;
+    c.say(format!("✅ <code>{}</code>\n{}", esc(&path.display().to_string()), fmt_bytes(done))).await
+}
+
+/// Downloads to a file and shows the progress. Returns the size.
+pub async fn save(
+    c: &Ctx,
+    media: &Media,
+    path: &Path,
+    name: &str,
+    total: Option<u64>,
+) -> Result<u64> {
+    c.say(format!("⬇️ {}", esc(name))).await?;
+    let mut file = tokio::fs::File::create(path).await?;
+    let mut it = c.app.client.iter_download(media);
     let (mut done, start, mut shown) = (0u64, Instant::now(), Instant::now());
     while let Some(chunk) = it.next().await? {
         file.write_all(&chunk).await?;
@@ -158,12 +171,29 @@ async fn dl(c: &Ctx) -> Result<()> {
         if shown.elapsed() > PROGRESS_EVERY {
             shown = Instant::now();
             // Progress is cosmetic: a failed edit must not end the download.
-            let _ = c.say(progress("⬇️", &name, done, total, start)).await;
+            let _ = c.say(progress("⬇️", name, done, total, start)).await;
         }
     }
     file.flush().await?;
-    tokio::fs::rename(&part.0, &path).await?;
-    c.say(format!("✅ <code>{}</code>\n{}", esc(&path.display().to_string()), fmt_bytes(done))).await
+    Ok(done)
+}
+
+/// A folder that disappears again, whatever happens in between.
+pub struct Scratch(pub PathBuf);
+
+impl Scratch {
+    pub fn new(c: &Ctx) -> Result<Self> {
+        let name = format!("tmp-{}-{:x}", c.msg.id(), fastrand::u64(..));
+        let dir = c.app.config.data_dir.join(name);
+        std::fs::create_dir_all(&dir)?;
+        Ok(Self(dir))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 /// Counts what passes through, to show upload progress.
@@ -206,26 +236,31 @@ async fn ul(c: &Ctx) -> Result<()> {
         bail!("file session tidak boleh dikirim: isinya akses penuh ke akunmu");
     }
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let (total, start) = (meta.len(), Instant::now());
-    c.say(format!("⬆️ {} ({})", esc(&name), fmt_bytes(total))).await?;
-
-    let count = Arc::new(AtomicU64::new(0));
-    let mut input = Counted { inner: tokio::fs::File::open(path).await?, count: count.clone() };
-    let mut work =
-        std::pin::pin!(c.app.client.upload_stream(&mut input, total as usize, name.clone()));
-    let up = loop {
-        tokio::select! {
-            r = &mut work => break r?,
-            _ = tokio::time::sleep(PROGRESS_EVERY) => {
-                let done = count.load(Ordering::Relaxed);
-                let _ = c.say(progress("⬆️", &name, done, Some(total), start)).await;
-            }
-        }
-    };
+    let up = upload(c, path, &name).await?;
     let msg = InputMessage::new().text("");
     let msg = if photo { msg.photo(up) } else { msg.document(up) };
     c.app.client.send_message(c.chat().await?, msg.reply_to(c.anchor())).await?;
     c.delete_command().await
+}
+
+/// Uploads a file and shows the progress.
+pub async fn upload(c: &Ctx, path: &Path, name: &str) -> Result<Uploaded> {
+    let (total, start) = (tokio::fs::metadata(path).await?.len(), Instant::now());
+    c.say(format!("⬆️ {} ({})", esc(name), fmt_bytes(total))).await?;
+
+    let count = Arc::new(AtomicU64::new(0));
+    let mut input = Counted { inner: tokio::fs::File::open(path).await?, count: count.clone() };
+    let mut work =
+        std::pin::pin!(c.app.client.upload_stream(&mut input, total as usize, name.to_string()));
+    loop {
+        tokio::select! {
+            r = &mut work => return Ok(r?),
+            _ = tokio::time::sleep(PROGRESS_EVERY) => {
+                let done = count.load(Ordering::Relaxed);
+                let _ = c.say(progress("⬆️", name, done, Some(total), start)).await;
+            }
+        }
+    }
 }
 
 async fn ls(c: &Ctx) -> Result<()> {

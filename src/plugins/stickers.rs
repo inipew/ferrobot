@@ -1,20 +1,20 @@
 use std::io::Cursor;
-use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
-use grammers_client::media::{Document, Downloadable, Media};
+use grammers_client::media::{Document, Downloadable, Media, Uploaded};
 use grammers_client::message::InputMessage;
 use grammers_client::{InvocationError, tl};
 use grammers_session::types::PeerId;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
+use super::files::Scratch;
 use crate::app::App;
 use crate::cmd;
 use crate::ctx::Ctx;
 use crate::imaging::{self, Sticker};
 use crate::plugin::{Command, Plugin};
-use crate::ui::{Text, link};
+use crate::ui::{Text, link, truncate};
 
 const NS: &str = "stickers";
 const MAX_IMAGE: usize = 20 * 1024 * 1024;
@@ -37,6 +37,13 @@ impl Plugin for Stickers {
                 "[emoji]",
                 "Masukkan sticker, foto, GIF atau video yang di-reply ke pack kamu",
                 kang
+            ),
+            cmd!(
+                Owner,
+                ["kangpack"],
+                "[judul]",
+                "Salin seluruh pack dari sticker yang di-reply menjadi pack milikmu",
+                kang_pack
             ),
             cmd!(Owner, ["unkang"], "", "Keluarkan sticker yang di-reply dari pack kamu", unkang),
             cmd!(
@@ -101,7 +108,7 @@ fn emoji_in(args: &str) -> Option<&str> {
         .find(|w| !w.is_ascii() && !w.chars().any(char::is_alphabetic))
 }
 
-async fn fetch<D: Downloadable>(c: &Ctx, media: &D, max: usize) -> Result<Vec<u8>> {
+pub async fn fetch<D: Downloadable>(c: &Ctx, media: &D, max: usize) -> Result<Vec<u8>> {
     let mut out = vec![];
     let mut it = c.app.client.iter_download(media);
     while let Some(chunk) = it.next().await? {
@@ -113,26 +120,42 @@ async fn fetch<D: Downloadable>(c: &Ctx, media: &D, max: usize) -> Result<Vec<u8
     Ok(out)
 }
 
-/// A folder that disappears again, whatever happens in between.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(c: &Ctx) -> Result<Self> {
-        let name = format!("tmp-{}-{:x}", c.msg.id(), fastrand::u64(..));
-        let dir = c.app.config.data_dir.join(name);
-        std::fs::create_dir_all(&dir)?;
-        Ok(Self(dir))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-async fn convert_image(bytes: Vec<u8>) -> Result<Sticker> {
+pub async fn convert_image(bytes: Vec<u8>) -> Result<Sticker> {
     tokio::task::spawn_blocking(move || imaging::static_sticker(&bytes)).await?
+}
+
+/// An uploaded file as a sticker.
+pub fn sticker_media(up: Uploaded, s: &Sticker, mime: &str, emoji: &str) -> tl::enums::InputMedia {
+    let ext = match mime {
+        "video/webm" => "webm",
+        "application/x-tgsticker" => "tgs",
+        _ => "webp",
+    };
+    let attributes = vec![
+        tl::types::DocumentAttributeImageSize { w: s.width as i32, h: s.height as i32 }.into(),
+        tl::types::DocumentAttributeSticker {
+            mask: false,
+            alt: emoji.into(),
+            stickerset: tl::enums::InputStickerSet::Empty,
+            mask_coords: None,
+        }
+        .into(),
+        tl::types::DocumentAttributeFilename { file_name: format!("sticker.{ext}") }.into(),
+    ];
+    tl::types::InputMediaUploadedDocument {
+        nosound_video: false,
+        force_file: false,
+        spoiler: false,
+        file: up.raw,
+        thumb: None,
+        mime_type: mime.into(),
+        attributes,
+        stickers: None,
+        video_cover: None,
+        video_timestamp: None,
+        ttl_seconds: None,
+    }
+    .into()
 }
 
 /// Uploads a file as a sticker document that a pack can refer to.
@@ -146,33 +169,9 @@ async fn upload(c: &Ctx, s: Sticker, mime: &str, emoji: &str) -> Result<tl::enum
     let up = client
         .upload_stream(&mut Cursor::new(&s.bytes), s.bytes.len(), format!("sticker.{ext}"))
         .await?;
-    let attributes = vec![
-        tl::types::DocumentAttributeImageSize { w: s.width as i32, h: s.height as i32 }.into(),
-        tl::types::DocumentAttributeSticker {
-            mask: false,
-            alt: emoji.into(),
-            stickerset: tl::enums::InputStickerSet::Empty,
-            mask_coords: None,
-        }
-        .into(),
-        tl::types::DocumentAttributeFilename { file_name: format!("sticker.{ext}") }.into(),
-    ];
-    let media = tl::types::InputMediaUploadedDocument {
-        nosound_video: false,
-        force_file: false,
-        spoiler: false,
-        file: up.raw,
-        thumb: None,
-        mime_type: mime.into(),
-        attributes,
-        stickers: None,
-        video_cover: None,
-        video_timestamp: None,
-        ttl_seconds: None,
-    };
     let me = c.app.me.peer;
     let done = client
-        .upload_media(me, tl::enums::InputMedia::UploadedDocument(media))
+        .upload_media(me, sticker_media(up, &s, mime, emoji))
         .await?;
     match done {
         Some(Media::Sticker(s)) => Ok(s.document.to_raw_input_document()),
@@ -315,6 +314,111 @@ async fn kang(c: &Ctx) -> Result<()> {
     };
     let what = if created { "Pack baru dibuat" } else { "Masuk ke pack" };
     c.say(format!("✅ {what}: <a href=\"https://t.me/addstickers/{name}\">lihat pack</a>")).await
+}
+
+/// Creating a pack takes this many stickers at once; the rest is added one by one.
+const FIRST: usize = 50;
+const MAX_PACK: usize = 120;
+
+async fn kang_pack(c: &Ctx) -> Result<()> {
+    let s = replied_sticker(c).await?;
+    let source = s.raw_attrs.stickerset.clone();
+    if source == tl::enums::InputStickerSet::Empty {
+        bail!("sticker itu tidak berasal dari pack");
+    }
+    c.say("🎨 Membaca pack…").await?;
+    let request = tl::functions::messages::GetStickerSet { stickerset: source, hash: 0 };
+    let tl::enums::messages::StickerSet::Set(pack) = c.app.client.invoke(&request).await? else {
+        bail!("pack itu tidak bisa dibaca");
+    };
+    let tl::enums::StickerSet::Set(info) = pack.set;
+    if info.emojis || info.masks {
+        bail!("pack emoji dan mask tidak bisa disalin");
+    }
+    let mut emoji = std::collections::HashMap::new();
+    for tl::enums::StickerPack::Pack(p) in &pack.packs {
+        for id in &p.documents {
+            emoji.entry(*id).or_insert_with(|| p.emoticon.clone());
+        }
+    }
+    let items: Vec<tl::enums::InputStickerSetItem> = pack
+        .documents
+        .into_iter()
+        .filter_map(|d| match d {
+            tl::enums::Document::Document(d) => Some(d),
+            tl::enums::Document::Empty(_) => None,
+        })
+        .take(MAX_PACK)
+        .map(|d| {
+            tl::types::InputStickerSetItem {
+                emoji: emoji.remove(&d.id).unwrap_or_else(|| "🤔".into()),
+                document: tl::types::InputDocument {
+                    id: d.id,
+                    access_hash: d.access_hash,
+                    file_reference: d.file_reference,
+                }
+                .into(),
+                mask_coords: None,
+                keywords: None,
+            }
+            .into()
+        })
+        .collect();
+    if items.is_empty() {
+        bail!("pack itu kosong");
+    }
+
+    let _turn = TURN.lock().await;
+    let me = c.app.me.id.bare_id().unwrap_or_default();
+    let name = format!("ferrop_{me}_{:08x}", fastrand::u32(..));
+    let title = if c.args.is_empty() { info.title } else { c.args.clone() };
+    let total = items.len();
+    let (first, rest) = items.split_at(total.min(FIRST));
+    c.app
+        .client
+        .invoke(&tl::functions::stickers::CreateStickerSet {
+            masks: false,
+            emojis: false,
+            text_color: false,
+            user_id: tl::enums::InputUser::UserSelf,
+            title: truncate(&title, 64),
+            short_name: name.clone(),
+            thumb: None,
+            stickers: first.to_vec(),
+            software: None,
+        })
+        .await?;
+    // Listed right away: the pack exists even if adding the rest is cancelled.
+    let mut cur = Current::load(&c.app);
+    cur.packs.push(name.clone());
+    cur.save(&c.app)?;
+
+    let (mut done, mut failed) = (first.len(), 0);
+    let mut shown = std::time::Instant::now();
+    for item in rest {
+        let request = tl::functions::stickers::AddStickerToSet {
+            stickerset: by_name(&name),
+            sticker: item.clone(),
+        };
+        match c.app.client.invoke(&request).await {
+            Ok(_) => done += 1,
+            Err(e) => {
+                tracing::warn!("sticker dilewati: {e}");
+                failed += 1;
+            }
+        }
+        if shown.elapsed() > std::time::Duration::from_secs(5) {
+            shown = std::time::Instant::now();
+            let _ = c.say(format!("🎨 {}/{total}", done + failed)).await;
+        }
+    }
+    let mut out = format!(
+        "✅ {done} sticker disalin: <a href=\"https://t.me/addstickers/{name}\">lihat pack</a>"
+    );
+    if failed > 0 {
+        out += &format!("\n⚠️ {failed} sticker dilewati");
+    }
+    c.say(out).await
 }
 
 async fn replied_sticker(c: &Ctx) -> Result<grammers_client::media::Sticker> {

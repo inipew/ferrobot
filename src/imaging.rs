@@ -31,7 +31,7 @@ fn fit(w: u32, h: u32) -> (u32, u32) {
     (scale(w), scale(h))
 }
 
-fn decode(bytes: &[u8]) -> Result<DynamicImage> {
+pub fn decode(bytes: &[u8]) -> Result<DynamicImage> {
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     // Small files can claim enormous dimensions.
     let mut limits = Limits::default();
@@ -94,7 +94,9 @@ pub async fn video_sticker(input: &Path, dir: &Path) -> Result<Sticker> {
     let out = dir.join("sticker.webm");
     for kbps in ["500", "300", "160"] {
         let run = Command::new("ffmpeg")
-            .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-t", "2.95", "-i"])
+            .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-t", "2.95"])
+            // The file comes from a stranger: a playlist in it must not reach the network.
+            .args(["-protocol_whitelist", "file", "-i"])
             .arg(input)
             .args(["-map", "0:v:0", "-an", "-sn", "-map_metadata", "-1", "-t", "2.95"])
             .args(["-vf", "scale=512:512:force_original_aspect_ratio=decrease:flags=lanczos,fps=30,format=yuva420p"])
