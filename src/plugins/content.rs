@@ -25,7 +25,7 @@ pub struct Content {
 }
 
 /// One of several answers separated by `%%%`, at random.
-fn pick(html: &str) -> &str {
+pub fn pick(html: &str) -> &str {
     let all: Vec<_> = html.split("%%%").map(str::trim).filter(|s| !s.is_empty()).collect();
     if all.is_empty() { html } else { all[fastrand::usize(..all.len())] }
 }
@@ -92,7 +92,7 @@ impl Content {
 
     /// Picks one of the variants and fills the markers: `{name}`, `{mention}`, `{username}`,
     /// `{id}`, `{chat}`, `{tanggal}` and `{jam}`.
-    fn render(&self, app: &App, user: Option<&User>, chat: &str) -> String {
+    pub fn render(&self, app: &App, user: Option<&User>, chat: &str) -> String {
         let html = pick(&self.html);
         if !html.contains('{') {
             return html.to_string();

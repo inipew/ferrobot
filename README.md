@@ -39,6 +39,12 @@ Tanpa bot, semua tetap jalan sebagai teks. Tombol hanya bereaksi ke akunmu.
 | greetings | `setwelcome` `setgoodbye` `clearwelcome` `cleargoodbye` `greetings` |
 | nightmode | `nightmode` |
 | globals | `gban` `ungban` `gmute` `ungmute` `gkick` `glist` |
+| taglog | `taglog` |
+| reminders | `remind` `reminders` `unremind` |
+| schedule | `schedule` `schedules` `unschedule` |
+| profile | `autoname` `autobio` |
+| snips | `snip` `snips` `unsnip` |
+| whisper | `wspr` |
 | warns | `warn` `unwarn` `warns` `resetwarn` `warnset` |
 | notes | `save` `get` `notes` `clear`, atau cukup kirim `#nama` |
 | filters | `filter` `filters` `stop` `stopall` |
@@ -82,6 +88,24 @@ tidak pernah terkena.
   juga ditindak begitu muncul di grupmu yang lain.
 
 Aksi: `hapus`, `warn`, `mute`, `mute 1h`, `kick`, `ban`.
+
+## Asisten pribadi
+
+- `.taglog on`: mention dan reply ke kamu dari semua grup dicatat di chat log. `.taglog sini`
+  mengecualikan satu grup.
+- `.remind 10m minum obat`, atau reply `.remind besok 08:00`. Dikirim lewat PM bot asisten dengan tombol
+  tunda. **Tekan Start di bot itu sekali.** Tanpa bot, pengingat masuk ke Saved Messages sebagai pesan
+  terjadwal, karena hanya itu yang memunculkan notifikasi.
+- `.schedule 2h Halo`: dijaga oleh Telegram, jadi tetap terkirim walaupun bot mati.
+  `.schedule tiap senin 9:00 ...` dikirim oleh bot, paling sering tiap jam.
+- `.autoname ⏰ {jam}` (nama belakang) dan `.autobio {hari}, {tanggal}`: diperbarui tiap 10 menit.
+  `off` mengembalikan aslinya.
+- `.snip rek 123-456`, lalu tulis `$rek` di pesan mana pun
+- Bisikan: ketik `@bot_asisten w @user pesan` di chat mana pun, lalu pilih hasilnya. `.wspr` juga bisa,
+  tapi command-nya sempat terlihat sebelum terhapus. Maksimal 190 karakter, berlaku 7 hari.
+
+Format waktu: `10m` `1h30m` `18:30` `besok 08:00` `lusa` `senin 9:00` `25-12 07:00` `tiap hari 07:00`
+`tiap senin 9:00` `tiap 2h`. Di VPS isi `timezone` di config.
 
 ## Chat log
 
@@ -185,11 +209,12 @@ async fn tekan(p: &Press) -> Result<Answer> {
 - `Keyboard`: `row` `grid(kolom, ..)` `pager` `back` `close`
 - `View::paged` membagi teks panjang menjadi halaman dengan tombol ◀️ ▶️
 - Data satu tombol maksimal 64 byte
+- Tombol yang boleh ditekan orang lain didaftarkan di `public_actions` (contoh: `whisper.rs`)
 
 Untuk bereaksi ke pesan biasa, tambahkan `on_message` (contoh: `afk.rs`). `on_edit` dipanggil untuk pesan
-orang lain yang diedit, dan `on_tick` tiap 20 detik untuk pekerjaan berjadwal (contoh: `nightmode.rs`).
+orang lain yang diedit, dan `on_tick` tiap 5 detik untuk pekerjaan berjadwal (contoh: `nightmode.rs`).
 `src/groups.rs` berisi pengecekan admin, keanggotaan, dan tindakan (`Punish`). API MTProto mentah tersedia
-lewat `c.app.client.invoke(&tl::functions::…)`. Pesan yang dikirim bot atas inisiatif sendiri harus
+lewat `c.app.client.invoke(&tl::functions::…)`. `src/when.rs` membaca waktu, dan `App::notify` memunculkan notifikasi untukmu. Pesan yang dikirim bot atas inisiatif sendiri harus
 lewat `App::send`, supaya tidak terbaca sebagai command. Untuk data pengirim pakai `App::sender`, bukan
 `msg.sender()`: di PM, Telegram sering tidak menyertakannya.
 

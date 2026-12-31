@@ -21,6 +21,7 @@ mod tasks;
 mod testserver;
 mod ui;
 mod util;
+mod when;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -206,7 +207,7 @@ async fn connected(
     let ticker = tokio::spawn({
         let app = app.clone();
         async move {
-            let mut every = tokio::time::interval(Duration::from_secs(20));
+            let mut every = tokio::time::interval(Duration::from_secs(5));
             every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 every.tick().await;

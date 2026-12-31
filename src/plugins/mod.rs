@@ -12,12 +12,18 @@ mod greetings;
 mod guard;
 mod misc;
 mod warns;
+pub mod whisper;
 mod nightmode;
+mod profile;
+mod reminders;
+mod schedule;
 mod notes;
 mod pmpermit;
 pub mod scripts;
 mod shell;
+mod snips;
 mod stickers;
+mod taglog;
 
 /// Order matters for `on_message`: pmpermit comes first so that it can stop strangers' messages
 /// from triggering anything else.
@@ -31,6 +37,12 @@ pub fn all() -> Vec<Box<dyn Plugin>> {
         Box::new(guard::Guard::default()),
         Box::new(greetings::Greetings::default()),
         Box::new(nightmode::NightMode),
+        Box::new(taglog::TagLog),
+        Box::new(reminders::Reminders),
+        Box::new(schedule::Schedule),
+        Box::new(profile::Profile),
+        Box::new(snips::Snips),
+        Box::new(whisper::Whispers),
         Box::new(core::Core),
         Box::new(admin::Admin),
         Box::new(warns::Warns),

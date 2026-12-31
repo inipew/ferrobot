@@ -253,6 +253,28 @@ impl App {
         self.with_log_chat(|to| async move { Ok((to, m.forward_to(to).await?.id())) }).await
     }
 
+    /// Gets the owner's attention. An account gets no notification for its own messages, with
+    /// one exception: scheduled messages in Saved Messages, which Telegram treats as reminders.
+    /// So this goes through the helper bot, or else becomes such a reminder.
+    pub async fn notify(&self, view: &View) -> Result<()> {
+        if let Some(bot) = self.assistant.get() {
+            match bot.tell_owner(self, view).await {
+                Ok(()) => return Ok(()),
+                Err(e) => tracing::warn!(
+                    "bot asisten tidak bisa mengirim pesan, sudah tekan Start di sana? {e:#}"
+                ),
+            }
+        }
+        // Anything closer than 10 seconds would be sent at once, without a notification.
+        let soon = std::time::SystemTime::now() + Duration::from_secs(12);
+        let m = InputMessage::new()
+            .html(guard(&view.as_text(), self.config.prefix))
+            .link_preview(false)
+            .schedule_date(Some(soon));
+        self.client.send_message(self.me.peer, m).await?;
+        Ok(())
+    }
+
     /// Shows a view in a chat, with real buttons if there is a helper bot and the chat allows it.
     pub async fn present(&self, chat: PeerRef, reply_to: Option<i32>, view: &View) -> Result<()> {
         if !view.keys.is_empty()

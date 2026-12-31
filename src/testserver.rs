@@ -71,6 +71,14 @@ pub struct World {
     /// What the helper bot turned them into.
     pub changed: Vec<(String, Buttons)>,
     pub toasts: Vec<String>,
+    /// Messages handed to Telegram for later: chat, time, text.
+    pub scheduled: Vec<(i64, i32, String)>,
+    /// What the helper bot wrote to the owner. Fails until the owner has pressed Start.
+    pub told: Vec<(String, Buttons)>,
+    pub started: bool,
+    pub last_name: String,
+    pub bio: String,
+    pub profile_changes: usize,
     /// Members of [`CHANNEL`].
     pub members: Vec<i64>,
     /// Admins of [`GROUP`] besides the owner.
@@ -79,6 +87,8 @@ pub struct World {
     pub admin_lookups: usize,
     /// The bot's answer to the inline query, and who waits for it.
     inline: Option<tl::types::InputBotInlineResult>,
+    /// Buttons of every non-empty answer to an inline query.
+    pub inline_results: Vec<Buttons>,
     waiting: Option<i64>,
     to_user: Option<mpsc::UnboundedSender<Vec<u8>>>,
     to_bot: Option<mpsc::UnboundedSender<Vec<u8>>>,
@@ -131,11 +141,12 @@ pub fn user(id: i64, name: &str, contact: bool, bot: bool) -> tl::enums::User {
     let mut b = |x: &[u8]| buf.extend_from_slice(x);
     tl::types::User::CONSTRUCTOR_ID.serialize(&mut b);
     let on = |x: bool, n: u32| u32::from(x) << n;
-    (0b11 | on(id == ME, 10) | on(contact, 11) | on(bot, 14)).serialize(&mut b);
+    (0b1011 | on(id == ME, 10) | on(contact, 11) | on(bot, 14)).serialize(&mut b);
     0u32.serialize(&mut b);
     id.serialize(&mut b);
     (id * 7).serialize(&mut b);
     name.to_string().serialize(&mut b);
+    name.to_lowercase().serialize(&mut b);
     if bot {
         1i32.serialize(&mut b);
     }
@@ -300,7 +311,13 @@ impl World {
     }
 
     fn tell_bot(&self, update: tl::enums::Update) {
-        let u = tl::enums::Updates::UpdateShort(tl::types::UpdateShort { update, date: 1 });
+        let u = tl::enums::Updates::Updates(tl::types::Updates {
+            updates: vec![update],
+            users: self.users.values().cloned().collect(),
+            chats: vec![],
+            date: 1,
+            seq: 0,
+        });
         self.to_bot.as_ref().unwrap().send(u.to_bytes()).unwrap();
     }
 
@@ -468,6 +485,42 @@ impl World {
             }
             f::messages::SendMessage::CONSTRUCTOR_ID => {
                 let r = call!(f::messages::SendMessage);
+                if bot {
+                    if !self.started {
+                        return Err("PEER_ID_INVALID");
+                    }
+                    self.told.push((r.message, buttons(r.reply_markup)));
+                    let pts = self.next_pts();
+                    return Ok(tl::enums::Updates::UpdateShortSentMessage(
+                        tl::types::UpdateShortSentMessage {
+                            out: true,
+                            id: 1,
+                            pts,
+                            pts_count: 1,
+                            date: 1,
+                            media: None,
+                            entities: None,
+                            ttl_period: None,
+                        },
+                    )
+                    .to_bytes());
+                }
+                if let Some(date) = r.schedule_date {
+                    let to = Self::peer(&r.peer);
+                    self.scheduled.push((to, date, r.message.clone()));
+                    let m = message(1, ME, false, &r.message);
+                    return Ok(tl::enums::Updates::Updates(tl::types::Updates {
+                        updates: vec![
+                            tl::types::UpdateMessageId { id: 1, random_id: r.random_id }.into(),
+                            tl::types::UpdateNewScheduledMessage { message: m.into() }.into(),
+                        ],
+                        users: vec![],
+                        chats: vec![],
+                        date: 1,
+                        seq: 0,
+                    })
+                    .to_bytes());
+                }
                 self.sent(&r.peer, r.message, None, r.random_id)
             }
             f::messages::SendMedia::CONSTRUCTOR_ID => {
@@ -641,6 +694,10 @@ impl World {
                     tl::enums::InputBotInlineResult::Result(x) => x,
                     other => panic!("{other:?}"),
                 });
+                if let Some(x) = &self.inline {
+                    let tl::enums::InputBotInlineMessage::Text(t) = &x.send_message else { panic!() };
+                    self.inline_results.push(buttons(t.reply_markup.clone()));
+                }
                 if let Some(req) = self.waiting.take() {
                     let results = self.inline.iter().map(|x| {
                         tl::types::BotInlineResult {
@@ -703,6 +760,33 @@ impl World {
                     country: "ID".into(),
                     this_dc: 2,
                     nearest_dc: 2,
+                })))
+            }
+            f::account::UpdateProfile::CONSTRUCTOR_ID => {
+                let r = call!(f::account::UpdateProfile);
+                self.profile_changes += 1;
+                assert!(r.first_name.is_none());
+                self.last_name = r.last_name.unwrap_or(std::mem::take(&mut self.last_name));
+                self.bio = r.about.unwrap_or(std::mem::take(&mut self.bio));
+                Ok(bytes(&self.users[&ME]))
+            }
+            f::users::GetFullUser::CONSTRUCTOR_ID => {
+                let mut buf = vec![];
+                let mut b = |x: &[u8]| buf.extend_from_slice(x);
+                tl::types::UserFull::CONSTRUCTOR_ID.serialize(&mut b);
+                2u32.serialize(&mut b);
+                0u32.serialize(&mut b);
+                ME.serialize(&mut b);
+                self.bio.serialize(&mut b);
+                tl::types::PeerSettings::CONSTRUCTOR_ID.serialize(&mut b);
+                0u32.serialize(&mut b);
+                tl::types::PeerNotifySettings::CONSTRUCTOR_ID.serialize(&mut b);
+                0u32.serialize(&mut b);
+                0i32.serialize(&mut b);
+                Ok(bytes(&tl::enums::users::UserFull::Full(tl::types::users::UserFull {
+                    full_user: tl::enums::UserFull::from_bytes(&buf).unwrap(),
+                    chats: vec![],
+                    users: vec![],
                 })))
             }
             f::contacts::Block::CONSTRUCTOR_ID => {

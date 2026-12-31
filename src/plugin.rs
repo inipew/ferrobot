@@ -5,6 +5,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use async_trait::async_trait;
 use grammers_client::message::Message;
+use grammers_session::types::PeerId;
 
 use crate::app::App;
 use crate::ctx::Ctx;
@@ -34,12 +35,16 @@ pub enum Answer {
     View(View),
     /// A short notice at the top of the screen.
     Toast(String),
+    /// A window that only the person who pressed sees, up to 200 characters.
+    Alert(String),
 }
 
-/// A pressed button. Only the owner's presses get this far.
+/// A pressed button. By the owner, except for `public_actions`.
 pub struct Press {
     pub app: Arc<App>,
     pub arg: String,
+    pub from: PeerId,
+    pub username: Option<String>,
 }
 
 impl Press {
@@ -98,11 +103,15 @@ pub trait Plugin: Send + Sync {
     fn actions(&self) -> Vec<(&'static str, ActionFn)> {
         vec![]
     }
+    /// Like `actions`, but anyone may press these. The handler has to check `Press::from`.
+    fn public_actions(&self) -> Vec<(&'static str, ActionFn)> {
+        vec![]
+    }
     /// Called when someone's message was edited and is not a command of the owner.
     async fn on_edit(&self, _ev: &Event<'_>) -> Result<()> {
         Ok(())
     }
-    /// Called about every 20 seconds.
+    /// Called about every 5 seconds.
     async fn on_tick(&self, _app: &Arc<App>) -> Result<()> {
         Ok(())
     }
@@ -115,7 +124,8 @@ pub trait Plugin: Send + Sync {
 pub struct Registry {
     pub plugins: Vec<(Box<dyn Plugin>, Vec<Command>)>,
     index: HashMap<&'static str, (usize, usize)>,
-    actions: HashMap<&'static str, ActionFn>,
+    /// With whether everyone may use it.
+    actions: HashMap<&'static str, (ActionFn, bool)>,
 }
 
 impl Registry {
@@ -137,8 +147,13 @@ impl Registry {
             }
         }
         let mut actions = HashMap::new();
-        for (name, run) in plugins.iter().flat_map(|(p, _)| p.actions()) {
-            assert!(name != CLOSE && actions.insert(name, run).is_none(), "duplicate route {name}");
+        for (p, _) in &plugins {
+            let own = p.actions().into_iter().map(|a| (a, false));
+            for ((name, run), public) in own.chain(p.public_actions().into_iter().map(|a| (a, true)))
+            {
+                let new = name != CLOSE && actions.insert(name, (run, public)).is_none();
+                assert!(new, "duplicate route {name}");
+            }
         }
         Self { plugins, index, actions }
     }
@@ -147,7 +162,7 @@ impl Registry {
         self.index.get(name).map(|(p, c)| &self.plugins[*p].1[*c])
     }
 
-    pub fn action(&self, route: &str) -> Option<ActionFn> {
+    pub fn action(&self, route: &str) -> Option<(ActionFn, bool)> {
         self.actions.get(route).copied()
     }
 

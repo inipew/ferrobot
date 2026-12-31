@@ -7,6 +7,7 @@
 //! Without a `bot_token` nothing here runs and views are shown as plain text.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -22,8 +23,9 @@ use tracing::{debug, info, warn};
 use crate::app::{App, guard};
 use crate::dispatch::explain;
 use crate::plugin::{Answer, Press};
+use crate::plugins::whisper;
 use crate::session::FileSession;
-use crate::ui::{CLOSE, View, truncate};
+use crate::ui::{CLOSE, View, plain, truncate};
 
 pub struct Assistant {
     client: Client,
@@ -31,6 +33,8 @@ pub struct Assistant {
     pub username: String,
     /// Views on their way: query text -> view.
     pending: Mutex<HashMap<String, View>>,
+    /// Counts the inline queries of the owner.
+    typed: AtomicU64,
     /// The bot as the user account sees it.
     peer: OnceCell<PeerRef>,
 }
@@ -83,6 +87,7 @@ pub async fn connect(
         session,
         username,
         pending: Mutex::default(),
+        typed: AtomicU64::new(0),
         peer: OnceCell::new(),
     });
     info!("Bot asisten @{} siap", bot.username);
@@ -103,7 +108,14 @@ pub async fn connect(
                 u = stream.next() => match u {
                     Ok(u) => {
                         let Some(app) = weak.upgrade() else { return };
-                        tokio::spawn(on_update(app, bot.clone(), u));
+                        // Numbered here, where the order is certain; the tasks run in parallel.
+                        let turn = match &u {
+                            Update::InlineQuery(q) if q.sender_id() == app.me.id => {
+                                bot.typed.fetch_add(1, Ordering::SeqCst) + 1
+                            }
+                            _ => 0,
+                        };
+                        tokio::spawn(on_update(app, bot.clone(), u, turn));
                     }
                     Err(InvocationError::Dropped(_)) => return,
                     Err(e) => {
@@ -117,20 +129,12 @@ pub async fn connect(
     Ok(())
 }
 
-async fn on_update(app: Arc<App>, bot: Arc<Assistant>, u: Update) {
+async fn on_update(app: Arc<App>, bot: Arc<Assistant>, u: Update, turn: u64) {
     let done = match u {
-        Update::InlineQuery(q) => bot.on_query(&app, q).await,
+        Update::InlineQuery(q) => bot.on_query(&app, q, turn).await,
         Update::CallbackQuery(q) => bot.on_press(app, q).await,
         Update::NewMessage(m) if m.sender_id() == Some(app.me.id) && m.text() == "/start" => {
-            let view = crate::plugins::core::menu(&app);
-            match message(&app, &view) {
-                // Bots do not need an access hash.
-                Ok(x) => {
-                    let to = app.me.id.to_ambient_ref();
-                    bot.client.send_message(to, x).await.map(drop).map_err(Into::into)
-                }
-                Err(e) => Err(e),
-            }
+            bot.tell_owner(&app, &crate::plugins::core::menu(&app)).await
         }
         _ => Ok(()),
     };
@@ -145,6 +149,15 @@ impl Assistant {
             warn!("{e}");
         }
         self.client.disconnect();
+    }
+
+    /// Writes to the owner in the private chat with the bot, which makes the phone ring. Works
+    /// once the owner has pressed Start there.
+    pub async fn tell_owner(&self, app: &App, view: &View) -> Result<()> {
+        // Bots do not need an access hash.
+        let to = app.me.id.to_ambient_ref();
+        self.client.send_message(to, message(app, view)?).await?;
+        Ok(())
     }
 
     /// Posts a view with buttons as the user.
@@ -214,32 +227,58 @@ impl Assistant {
         Ok(())
     }
 
-    async fn on_query(&self, app: &App, q: InlineQuery) -> Result<()> {
+    async fn on_query(&self, app: &App, q: InlineQuery, turn: u64) -> Result<()> {
         // Anyone can type "@bot ..." anywhere; only the owner's account gets an answer.
-        let view = if q.sender_id() == app.me.id {
-            self.pending.lock().unwrap_or_else(|e| e.into_inner()).get(q.text()).cloned()
-        } else {
+        let text = q.text();
+        let known = {
+            let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            pending.get(text).cloned()
+        };
+        let view = if q.sender_id() != app.me.id {
             None
+        } else if known.is_some() {
+            known
+        } else {
+            // Typed by hand, so there is a query for every few letters. Only the one after which
+            // the typing pauses counts.
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            if self.typed.load(Ordering::SeqCst) != turn {
+                return Ok(());
+            }
+            whisper::from_inline(app, text).transpose()?
         };
         let results = match view {
-            Some(v) => vec![Article::new("Ferrobot", message(app, &v)?)],
+            Some(v) => {
+                let title = truncate(&plain(&v.html), 60);
+                vec![Article::new(title, message(app, &v)?)]
+            },
             None => vec![],
         };
         Ok(q.answer(results).private().cache_time(0).send().await?)
     }
 
     async fn on_press(&self, app: Arc<App>, q: CallbackQuery) -> Result<()> {
-        if q.sender_id() != app.me.id {
-            return Ok(q.answer().alert("Tombol ini hanya untuk pemilik userbot.").send().await?);
-        }
         let data = String::from_utf8_lossy(q.data()).into_owned();
         let (route, arg) = data.split_once(':').unwrap_or((&data, ""));
         debug!(route, arg, "button");
+        let action = app.registry.action(route);
+        let public = action.is_some_and(|(_, public)| public);
+        if q.sender_id() != app.me.id && !public {
+            return Ok(q.answer().alert("Tombol ini hanya untuk pemilik userbot.").send().await?);
+        }
         let answer = if route == CLOSE {
             Ok(Answer::View(View::html("✖️ Ditutup")))
         } else {
-            match app.registry.action(route) {
-                Some(run) => run(&Press { app: app.clone(), arg: arg.into() }).await,
+            match action {
+                Some((run, _)) => {
+                    let press = Press {
+                        app: app.clone(),
+                        arg: arg.into(),
+                        from: q.sender_id(),
+                        username: q.sender().and_then(|p| p.username()).map(str::to_string),
+                    };
+                    run(&press).await
+                }
                 None => Err(anyhow!("tombol ini dari versi lama")),
             }
         };
@@ -251,6 +290,7 @@ impl Assistant {
                 self.edit(&q, m, &v, &app).await
             }
             Ok(Answer::Toast(t)) => Ok(q.answer().text(truncate(&t, 190)).send().await?),
+            Ok(Answer::Alert(t)) => Ok(q.answer().alert(truncate(&t, 199)).send().await?),
             Err(e) => {
                 warn!(route, "{e:#}");
                 Ok(q.answer().alert(truncate(&explain(&e), 190)).send().await?)

@@ -427,9 +427,8 @@ async fn media_in_notes_filters_and_afk() {
 #[tokio::test]
 async fn whois_without_arguments_shows_the_owner() {
     let s = start().await;
-    // The fake server lacks getFullUser: reaching it means the account itself was found.
     let t = command(&s, 1, ".whois").await;
-    assert!(t.contains("NOT_IN_TEST_SERVER"), "{t}");
+    assert!(t.contains("Pew") && t.contains("ID: 100"), "{t}");
 }
 
 #[tokio::test]
@@ -704,4 +703,176 @@ async fn moderation_does_not_end_afk() {
     s.service(2, ME, MessageAction::ChatDeleteUser(MessageActionChatDeleteUser { user_id: BUDI }));
     s.settle().await;
     assert!(s.app.store.has("afk", "state"));
+}
+
+fn secs() -> i64 {
+    now() as i64
+}
+
+/// Moves the time of a stored entry, as if it had been waiting that long.
+fn set_time(s: &Server, ns: &str, id: &str, at: i64) {
+    s.app
+        .store
+        .update(ns, id, |v: &mut serde_json::Value| v["at"] = at.into())
+        .unwrap();
+}
+
+#[tokio::test]
+async fn reminders_ring_through_the_bot_and_can_be_snoozed() {
+    let s = start().await.with_helper().await;
+    s.world.lock().unwrap().started = true;
+    s.full(message(1, ME, false, ".remind 10m minum <obat>"));
+    s.until("saved", |w| w.edits.iter().any(|e| e.contains("Pengingat disimpan"))).await;
+    crate::dispatch::tick(&s.app).await;
+    assert!(s.world.lock().unwrap().told.is_empty());
+
+    set_time(&s, "remind", "1", secs() - 1);
+    crate::dispatch::tick(&s.app).await;
+    crate::dispatch::tick(&s.app).await;
+    {
+        let w = s.world.lock().unwrap();
+        assert_eq!(w.told.len(), 1);
+        assert!(w.told[0].0.contains("minum <obat>") && !w.told[0].0.contains("Terlambat"));
+        assert_eq!(w.told[0].1[0][0].1, "rem:1 10m");
+        assert!(w.sent.is_empty() && w.scheduled.is_empty());
+    }
+    s.press(ME, "rem:1 1h");
+    s.until("snoozed", |w| w.changed.iter().any(|c| c.0.contains("Diingatkan lagi"))).await;
+    // The bot was off for a while.
+    set_time(&s, "remind", "1", secs() - 4000);
+    crate::dispatch::tick(&s.app).await;
+    assert!(s.world.lock().unwrap().told[1].0.contains("Terlambat"));
+    s.press(ME, "rem:1 done");
+    s.until("done", |w| w.changed.iter().any(|c| c.0.contains("Selesai"))).await;
+    assert!(!s.app.store.has("remind", "1"));
+}
+
+#[tokio::test]
+async fn reminders_without_a_reachable_bot_become_telegram_reminders() {
+    // The bot exists, but the owner never pressed Start.
+    let s = start().await.with_helper().await;
+    s.full(message(1, ME, false, ".remind tiap hari 07:00 olahraga"));
+    s.until("saved", |w| !w.edits.is_empty()).await;
+    set_time(&s, "remind", "1", secs() - 1);
+    crate::dispatch::tick(&s.app).await;
+    let w = s.world.lock().unwrap();
+    let (to, date, text) = &w.scheduled[0];
+    assert!(*to == ME && *date as i64 >= secs() + 10 && text.contains("olahraga"));
+    drop(w);
+    // It goes on.
+    let v: serde_json::Value = s.app.store.get("remind", "1").unwrap();
+    assert!(v["at"].as_i64().unwrap() > secs() && v["fired"] == false);
+    assert!(s.app.store.has("remind", "1"));
+}
+
+#[tokio::test]
+async fn scheduled_messages() {
+    let s = start().await;
+    s.short(1, BUDI, true, ".schedule 2h Halo nanti");
+    s.until("handed over", |w| w.scheduled.len() == 1).await;
+    {
+        let w = s.world.lock().unwrap();
+        assert_eq!((w.scheduled[0].0, w.scheduled[0].2.as_str()), (BUDI, "\u{2060}Halo nanti"));
+        assert!((w.scheduled[0].1 as i64 - secs() - 7200).abs() < 5);
+    }
+    s.full(in_group(2, ME, ".schedule tiap 5m spam"));
+    s.until("refused", |w| w.edits.last().is_some_and(|e| e.contains("paling cepat"))).await;
+    s.full(in_group(3, ME, ".schedule tiap hari 07:00 Selamat pagi {chat}"));
+    s.until("saved", |w| w.edits.last().is_some_and(|e| e.contains("tiap hari 07:00"))).await;
+    set_time(&s, "schedule", "1", secs() - 5);
+    crate::dispatch::tick(&s.app).await;
+    crate::dispatch::tick(&s.app).await;
+    assert_eq!(s.sent_to(GROUP), [format!("{MARK}Selamat pagi Grup Uji")]);
+    // Hours late: "good morning" at noon helps nobody.
+    set_time(&s, "schedule", "1", secs() - 9000);
+    crate::dispatch::tick(&s.app).await;
+    assert_eq!(s.sent_to(GROUP).len(), 1);
+    assert!(command(&s, 4, ".unschedule 1").await.contains("dihentikan"));
+}
+
+#[tokio::test]
+async fn mentions_are_logged() {
+    let s = start().await;
+    let at = |id, from, text: &str| {
+        let mut m = in_group(id, from, text);
+        m.mentioned = true;
+        m
+    };
+    s.full(at(1, BUDI, "belum aktif"));
+    s.settle().await;
+    in_group_command(&s, 2, ".taglog on").await;
+    s.full(at(3, BUDI, "cek <ini> dong"));
+    s.full(at(4, BOT, "dari bot"));
+    s.until("logged", |w| !w.sent.is_empty()).await;
+    s.settle().await;
+    let l = s.sent_to(LOG);
+    assert_eq!(l.len(), 1);
+    assert!(l[0].contains("Budi di Grup Uji") && l[0].contains("cek <ini> dong"), "{}", l[0]);
+    in_group_command(&s, 5, ".taglog sini").await;
+    s.full(at(6, BUDI, "lagi"));
+    s.settle().await;
+    assert_eq!(s.sent_to(LOG).len(), 1);
+}
+
+#[tokio::test]
+async fn automatic_profile() {
+    let s = start().await;
+    s.world.lock().unwrap().bio = "bio asli".into();
+    assert!(command(&s, 1, ".autobio Hari {hari}").await.contains("Bio otomatis aktif"));
+    assert!(s.world.lock().unwrap().bio.starts_with("Hari "));
+    command(&s, 2, ".autobio {tanggal}").await;
+    for _ in 0..3 {
+        crate::dispatch::tick(&s.app).await;
+    }
+    assert_eq!(s.world.lock().unwrap().profile_changes, 2, "not on every tick");
+    // The very first bio comes back, not the previous template.
+    command(&s, 3, ".autobio off").await;
+    assert_eq!(s.world.lock().unwrap().bio, "bio asli");
+}
+
+#[tokio::test]
+async fn snips_expand_and_never_run() {
+    let s = start().await;
+    command(&s, 1, ".snip rek 123-456").await;
+    s.short(2, BUDI, true, "transfer ke $rek ya");
+    s.until("expanded", |w| w.edits.iter().any(|e| e == &format!("{MARK}transfer ke 123-456 ya"))).await;
+    s.short(3, BUDI, false, "$rek");
+    s.settle().await;
+    assert_eq!(edits(&s), 2);
+    command(&s, 4, ".snip jahat .shutdown").await;
+    s.short(5, BUDI, true, "$jahat");
+    s.until("guarded", |w| w.edits.last().is_some_and(|e| e.starts_with(MARK) && e.contains("› "))).await;
+}
+
+#[tokio::test]
+async fn whispers_open_for_one_person() {
+    let s = start().await.with_helper().await;
+    s.full(in_group(1, BUDI, "hai"));
+    s.full(replying(in_group(2, ME, ".wspr nanti malam jadi"), 1));
+    s.until("posted", |w| w.shown.len() == 1 && w.deleted == [2]).await;
+    let (text, data) = {
+        let w = s.world.lock().unwrap();
+        (w.shown[0].1.clone(), w.shown[0].2[0][0].1.clone())
+    };
+    assert!(text.contains("Bisikan untuk Budi") && !text.contains("nanti"));
+    s.press(SARI, &data);
+    s.until("refused", |w| w.toasts.iter().any(|t| t.contains("bukan untukmu"))).await;
+    s.press(BUDI, &data);
+    s.until("opened", |w| w.toasts.iter().any(|t| t == "nanti malam jadi")).await;
+
+    // Typed inline, letter by letter, for a username.
+    for q in ["w @sar", "w @sari ra", "w @sari rahasia"] {
+        s.inline_query(ME, q);
+    }
+    s.inline_query(BUDI, "w @sari palsu");
+    // The first result belongs to `.wspr` above.
+    s.until("one more result", |w| w.inline_results.len() == 2).await;
+    s.settle().await;
+    let data = {
+        let w = s.world.lock().unwrap();
+        assert_eq!(w.inline_results.len(), 2);
+        w.inline_results[1][0][0].1.clone()
+    };
+    s.press(SARI, &data);
+    s.until("by username", |w| w.toasts.iter().any(|t| t == "rahasia")).await;
 }
