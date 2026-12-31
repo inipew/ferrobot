@@ -19,10 +19,14 @@ impl Plugin for Admin {
     fn commands(&self) -> Vec<Command> {
         vec![
             cmd!(Sudo, ["ban"], "<user> [durasi] [alasan]", "Ban; durasi seperti 30m, 2h, 7d", ban),
+            cmd!(Sudo, ["dban"], "[durasi] [alasan]", "Hapus pesan yang di-reply dan ban pengirimnya", dban),
             cmd!(Sudo, ["unban"], "<user>", "Cabut ban", unban),
             cmd!(Sudo, ["kick"], "<user>", "Keluarkan, boleh masuk lagi", kick),
             cmd!(Sudo, ["mute"], "<user> [durasi] [alasan]", "Larang mengirim pesan", mute),
             cmd!(Sudo, ["unmute"], "<user>", "Izinkan mengirim pesan lagi", unmute),
+            cmd!(Sudo, ["lock"], "[jenis]", "Larang anggota: pesan, media, sticker, link, polling, undang, pin, info, semua", lock),
+            cmd!(Sudo, ["unlock"], "<jenis>", "Kebalikan dari lock", unlock),
+            cmd!(Owner, ["zombies"], "[hapus]", "Hitung atau keluarkan akun terhapus", zombies),
             cmd!(Owner, ["promote"], "<user> [gelar]", "Jadikan admin", promote),
             cmd!(Owner, ["demote"], "<user>", "Cabut admin", demote),
             cmd!(Sudo, ["admins"], "", "Daftar admin grup", admins),
@@ -51,7 +55,7 @@ fn split_duration(rest: &str) -> Result<(Option<Duration>, &str)> {
     }
 }
 
-fn need_group(c: &Ctx) -> Result<()> {
+pub fn need_group(c: &Ctx) -> Result<()> {
     if c.msg.peer_id().kind() == PeerKind::User {
         bail!("ini hanya untuk grup");
     }
@@ -79,6 +83,159 @@ async fn ban(c: &Ctx) -> Result<()> {
     }
     req.await?;
     c.say(summary("🔨 Banned", &t, dur, reason)).await
+}
+
+async fn dban(c: &Ctx) -> Result<()> {
+    need_group(c)?;
+    let m = c.need_reply().await?;
+    ban(c).await?;
+    Ok(m.delete().await?)
+}
+
+type Rights = tl::types::ChatBannedRights;
+
+type Switches = fn(&mut Rights) -> Vec<&mut bool>;
+
+/// Name, and the switches it stands for. In Telegram's terms `true` means forbidden.
+const LOCKS: [(&str, Switches); 8] = [
+    ("pesan", |r| vec![&mut r.send_messages, &mut r.send_plain]),
+    ("media", |r| {
+        vec![
+            &mut r.send_media,
+            &mut r.send_photos,
+            &mut r.send_videos,
+            &mut r.send_roundvideos,
+            &mut r.send_audios,
+            &mut r.send_voices,
+            &mut r.send_docs,
+        ]
+    }),
+    ("sticker", |r| {
+        vec![&mut r.send_stickers, &mut r.send_gifs, &mut r.send_games, &mut r.send_inline]
+    }),
+    ("link", |r| vec![&mut r.embed_links]),
+    ("polling", |r| vec![&mut r.send_polls]),
+    ("undang", |r| vec![&mut r.invite_users]),
+    ("pin", |r| vec![&mut r.pin_messages]),
+    ("info", |r| vec![&mut r.change_info]),
+];
+
+fn set_lock(r: &mut Rights, kind: &str, on: bool) -> bool {
+    let mut found = false;
+    for (name, get) in LOCKS {
+        if kind == name || kind == "semua" {
+            get(r).into_iter().for_each(|b| *b = on);
+            found = true;
+        }
+    }
+    found
+}
+
+/// What ordinary members may currently not do.
+async fn default_rights(c: &Ctx) -> Result<Rights> {
+    use grammers_client::peer::Peer;
+    use tl::Deserializable;
+    let raw = match c.app.client.resolve_peer(c.chat().await?).await? {
+        Peer::Group(g) => match g.raw {
+            tl::enums::Chat::Chat(x) => x.default_banned_rights,
+            tl::enums::Chat::Channel(x) => x.default_banned_rights,
+            _ => None,
+        },
+        _ => bail!("ini hanya untuk grup"),
+    };
+    Ok(match raw {
+        Some(tl::enums::ChatBannedRights::Rights(r)) => r,
+        // No flags and no end date.
+        None => Rights::from_bytes(&[0; 8])?,
+    })
+}
+
+async fn change_lock(c: &Ctx, on: bool) -> Result<()> {
+    need_group(c)?;
+    let mut rights = default_rights(c).await?;
+    let kind = c.args.to_lowercase();
+    if !kind.is_empty() || !on {
+        if !set_lock(&mut rights, &kind, on) {
+            let all: Vec<_> = LOCKS.iter().map(|(n, _)| *n).collect();
+            bail!("jenis: {}, semua", all.join(", "));
+        }
+        let done = c
+            .app
+            .client
+            .invoke(&tl::functions::messages::EditChatDefaultBannedRights {
+                peer: c.chat().await?.into(),
+                banned_rights: rights.clone().into(),
+            })
+            .await;
+        match done {
+            // Already in that state.
+            Err(e) if e.is("CHAT_NOT_MODIFIED") => {}
+            other => drop(other?),
+        }
+    }
+    let mut out = String::from("<b>Izin anggota</b>");
+    for (name, get) in LOCKS {
+        let icon = if get(&mut rights).iter().any(|b| **b) { "🔒" } else { "🔓" };
+        write!(out, "\n{icon} {name}")?;
+    }
+    c.say(out).await
+}
+
+async fn lock(c: &Ctx) -> Result<()> {
+    change_lock(c, true).await
+}
+
+async fn unlock(c: &Ctx) -> Result<()> {
+    change_lock(c, false).await
+}
+
+async fn zombies(c: &Ctx) -> Result<()> {
+    need_group(c)?;
+    let remove = match c.args.as_str() {
+        "" => false,
+        "hapus" => true,
+        _ => bail!("pakai: zombies, atau zombies hapus"),
+    };
+    let chat = c.chat().await?;
+    c.say("🧟 Memeriksa anggota…").await?;
+    let mut dead = vec![];
+    let mut seen = 0;
+    let mut it = c.app.client.iter_participants(chat);
+    while let Some(p) = it.next().await? {
+        seen += 1;
+        if p.user.deleted() {
+            dead.push(p.user);
+        }
+    }
+    if !remove || dead.is_empty() {
+        let mut out = format!("🧟 {} akun terhapus dari {seen} anggota yang terlihat", dead.len());
+        if !dead.is_empty() {
+            write!(out, "\nKeluarkan: <code>{}zombies hapus</code>", c.app.config.prefix)?;
+        }
+        return c.say(out).await;
+    }
+    let (total, mut gone, mut failed) = (dead.len(), 0, 0);
+    let mut shown = std::time::Instant::now();
+    for u in dead {
+        let peer = u.to_ref().await.map_err(|e| anyhow::anyhow!("{e}"))?;
+        let ok = match peer {
+            Some(p) => match c.app.client.kick_participant(chat, p).await {
+                Err(e) if e.is("CHAT_ADMIN_REQUIRED") => return Err(e.into()),
+                r => r.is_ok(),
+            },
+            None => false,
+        };
+        if ok { gone += 1 } else { failed += 1 }
+        if shown.elapsed() > Duration::from_secs(5) {
+            shown = std::time::Instant::now();
+            let _ = c.say(format!("🧟 {}/{total}", gone + failed)).await;
+        }
+    }
+    let mut out = format!("🧹 {gone} akun terhapus dikeluarkan");
+    if failed > 0 {
+        write!(out, ", {failed} gagal")?;
+    }
+    c.say(out).await
 }
 
 async fn unban(c: &Ctx) -> Result<()> {
@@ -226,6 +383,17 @@ async fn delete_and_report(c: &Ctx, ids: Vec<i32>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn locks_change_only_their_kind() {
+        use tl::Deserializable;
+        let mut r = Rights::from_bytes(&[0; 8]).unwrap();
+        assert!(set_lock(&mut r, "media", true));
+        assert!(r.send_photos && r.send_docs && !r.send_messages && !r.pin_messages);
+        assert!(set_lock(&mut r, "semua", false));
+        assert!(!r.send_photos);
+        assert!(!set_lock(&mut r, "apa", true));
+    }
 
     #[test]
     fn duration_and_reason() {

@@ -3,11 +3,12 @@ use std::fmt::Write;
 use anyhow::{Context, Result, bail};
 use grammers_client::peer::Peer;
 use grammers_client::tl;
-use grammers_session::types::PeerId;
+use grammers_session::types::{PeerId, PeerKind};
 
 use crate::cmd;
-use crate::ctx::{Ctx, split_first, topic_of};
+use crate::ctx::{Ctx, peer_name, split_first, topic_of};
 use crate::plugin::{Command, Plugin};
+use crate::ui::{Text, code};
 use crate::util::esc;
 
 pub struct Misc;
@@ -20,6 +21,7 @@ impl Plugin for Misc {
         vec![
             cmd!(Sudo, ["id"], "", "ID chat, pesan dan pengirim", id),
             cmd!(Sudo, ["whois", "info"], "[user]", "Info sebuah akun", whois),
+            cmd!(Sudo, ["chatinfo"], "", "Info grup atau channel ini", chatinfo),
             cmd!(Owner, ["tr"], "[bahasa] [teks]", "Terjemahkan teks atau pesan yang di-reply (default: id)", translate),
             cmd!(Owner, ["react"], "<emoji>", "Beri reaksi ke pesan yang di-reply", react),
             cmd!(Owner, ["fsave"], "", "Teruskan pesan yang di-reply ke Saved Messages", fsave),
@@ -46,7 +48,7 @@ async fn id(c: &Ctx) -> Result<()> {
 
 async fn whois(c: &Ctx) -> Result<()> {
     let peer = if c.args.is_empty() && c.reply().await?.is_none() {
-        PeerId::self_user().to_ambient_ref()
+        c.app.me.peer
     } else {
         c.target().await?.peer
     };
@@ -57,11 +59,7 @@ async fn whois(c: &Ctx) -> Result<()> {
         c.app.client.invoke(&tl::functions::users::GetFullUser { id: peer.into() }).await?;
     let tl::enums::UserFull::Full(full) = full.full_user;
 
-    let mut out = format!("<b>{}</b>\nID: <code>{}</code>", esc(&u.full_name()), u.id());
-    let names: Vec<_> = u.usernames().iter().map(|n| format!("@{}", esc(n))).collect();
-    if !names.is_empty() {
-        write!(out, "\nUsername: {}", names.join(", "))?;
-    }
+    let names: Vec<_> = u.usernames().iter().map(|n| format!("@{n}")).collect();
     let flags: Vec<_> = [
         (u.is_bot(), "bot"),
         (u.verified(), "terverifikasi"),
@@ -73,16 +71,67 @@ async fn whois(c: &Ctx) -> Result<()> {
     .filter(|(on, _)| *on)
     .map(|(_, l)| *l)
     .collect();
-    if !flags.is_empty() {
-        write!(out, "\nStatus: {}", flags.join(", "))?;
-    }
-    if full.common_chats_count > 0 {
-        write!(out, "\nGrup bersama: {}", full.common_chats_count)?;
-    }
-    if let Some(bio) = full.about.filter(|b| !b.is_empty()) {
-        write!(out, "\nBio: {}", esc(&bio))?;
-    }
-    c.say(out).await
+    let text = Text::new()
+        .title(u.full_name())
+        .field("ID", code(u.id().to_string()))
+        .field_opt("Username", some(names.join(", ")))
+        .field_opt("Status", some(flags.join(", ")))
+        .field_opt("Grup bersama", positive(Some(full.common_chats_count)))
+        .field_opt("Bio", full.about.and_then(some));
+    c.show(text).await
+}
+
+fn some(s: String) -> Option<String> {
+    Some(s).filter(|s| !s.is_empty())
+}
+
+fn positive(n: Option<i32>) -> Option<String> {
+    n.filter(|n| *n > 0).map(|n| n.to_string())
+}
+
+async fn chatinfo(c: &Ctx) -> Result<()> {
+    let chat = c.chat().await?;
+    let peer = c.app.client.resolve_peer(chat).await?;
+    let full = match &peer {
+        Peer::User(_) => return whois(c).await,
+        _ if chat.id.kind() == PeerKind::Channel => {
+            c.app
+                .client
+                .invoke(&tl::functions::channels::GetFullChannel { channel: chat.into() })
+                .await?
+        }
+        _ => {
+            c.app
+                .client
+                .invoke(&tl::functions::messages::GetFullChat { chat_id: chat.into() })
+                .await?
+        }
+    };
+    let tl::enums::messages::ChatFull::Full(full) = full;
+    let names: Vec<_> = peer.usernames().iter().map(|n| format!("@{n}")).collect();
+    let text = Text::new()
+        .title(peer_name(&peer))
+        .field("ID", code(chat.id.to_string()))
+        .field_opt("Username", some(names.join(", ")));
+    let (text, about) = match full.full_chat {
+        tl::enums::ChatFull::ChannelFull(f) => (
+            text.field_opt("Anggota", positive(f.participants_count))
+                .field_opt("Online", positive(f.online_count))
+                .field_opt("Admin", positive(f.admins_count))
+                .field_opt("Dibanned", positive(f.kicked_count))
+                .field_opt("Slow mode (detik)", positive(f.slowmode_seconds)),
+            f.about,
+        ),
+        tl::enums::ChatFull::Full(f) => {
+            let n = match &f.participants {
+                tl::enums::ChatParticipants::Participants(p) => Some(p.participants.len() as i32),
+                _ => None,
+            };
+            (text.field_opt("Anggota", positive(n)), f.about)
+        }
+        _ => (text, String::new()),
+    };
+    c.show(text.when(!about.is_empty(), |t| t.blank().line(about))).await
 }
 
 /// `en halo` -> (en, halo); `halo dunia` -> (id, halo dunia)
@@ -128,7 +177,7 @@ async fn react(c: &Ctx) -> Result<()> {
 }
 
 async fn fsave(c: &Ctx) -> Result<()> {
-    c.need_reply().await?.forward_to(PeerId::self_user().to_ambient_ref()).await?;
+    c.need_reply().await?.forward_to(c.app.me.peer).await?;
     c.delete_command().await
 }
 

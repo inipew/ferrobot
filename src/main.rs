@@ -1,4 +1,5 @@
 mod app;
+mod assistant;
 mod config;
 mod ctx;
 mod dispatch;
@@ -8,36 +9,34 @@ mod dispatch_tests;
 mod e2e_tests;
 mod imaging;
 mod login;
+mod logs;
 mod plugin;
 mod plugins;
 mod script;
 mod session;
 mod store;
+mod tasks;
 #[cfg(test)]
 mod testserver;
+mod ui;
 mod util;
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use grammers_client::message::InputMessage;
-use grammers_client::update::Update;
 use grammers_client::{Client, InvocationError};
 use grammers_mtsender::{ConnectionParams, SenderPool, UpdatesConfiguration};
 use grammers_session::types::PeerRef;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tracing::{error, info, warn};
-use tracing_subscriber::EnvFilter;
 
 use crate::app::{App, Control, Me};
 use crate::config::Config;
-use crate::plugin::Registry;
-use crate::script::Scripts;
 use crate::session::FileSession;
-use crate::store::Store;
 
 const USAGE: &str = "\
 ferrobot: userbot Telegram, Rust murni di atas MTProto
@@ -77,13 +76,7 @@ fn main() -> Result<()> {
         print!("{USAGE}");
         return Ok(());
     };
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("warn,ferrobot=info,script=info")),
-        )
-        .with_writer(std::io::stderr)
-        .init();
+    logs::init();
     let config = Config::load(&path)?;
     std::fs::create_dir_all(&config.data_dir)
         .with_context(|| format!("cannot create {}", config.data_dir.display()))?;
@@ -114,13 +107,17 @@ fn restart() -> Result<()> {
     bail!("restart is not supported on this system")
 }
 
-async fn run(mode: Mode, config: Config) -> Result<Control> {
-    let session = Arc::new(FileSession::open(config.session_file())?);
-    let params = ConnectionParams {
+fn connection(config: &Config) -> ConnectionParams {
+    ConnectionParams {
         proxy_url: config.proxy.clone(),
         app_version: env!("CARGO_PKG_VERSION").into(),
         ..Default::default()
-    };
+    }
+}
+
+async fn run(mode: Mode, config: Config) -> Result<Control> {
+    let session = Arc::new(FileSession::open(config.session_file())?);
+    let params = connection(&config);
     let SenderPool { runner, updates, handle } =
         SenderPool::with_configuration(Arc::clone(&session), config.api_id, params);
     let client = Client::new(handle.clone());
@@ -164,7 +161,12 @@ async fn connected(
         session.flush()?;
     }
     let user = client.get_me().await?;
-    let me = Me { id: user.id(), name: user.full_name() };
+    let peer = user
+        .to_ref()
+        .await
+        .map_err(|e| anyhow!("{e}"))?
+        .unwrap_or_else(|| user.id().to_ambient_ref());
+    let me = Me { id: user.id(), name: user.full_name(), peer };
     if user.is_bot() {
         bail!("ini akun bot; userbot butuh akun user biasa");
     }
@@ -174,25 +176,23 @@ async fn connected(
     }
 
     let (control, mut commands) = mpsc::channel(1);
-    let store = Arc::new(Store::open(config.store_file())?);
-    let app = Arc::new(App {
-        client: client.clone(),
-        session: session.clone(),
-        scripts: Scripts::new(config.scripts_dir(), store.clone()),
-        store,
-        me,
-        started: Instant::now(),
-        registry: Registry::new(plugins::all()),
-        control,
-        config,
-        users: Default::default(),
-    });
-    let (n, errors) = app.scripts.reload(|n| app.registry.find(n).is_some())?;
+    let app = Arc::new(App::new(client.clone(), session.clone(), config, me, control)?);
+    let (n, errors) = app.scripts.reload(|n| app.is_reserved(n))?;
     for e in errors {
         warn!("script {e}");
     }
     info!("Masuk sebagai {}, {n} script dimuat. Coba kirim {}ping", app.me.name, app.config.prefix);
     announce_restart(&app).await;
+    if let Some(token) = app.config.bot_token.clone() {
+        // In the background: the userbot works without it.
+        let app = app.clone();
+        tokio::spawn(async move {
+            let params = connection(&app.config);
+            if let Err(e) = assistant::start(app, &token, params).await {
+                warn!("bot asisten tidak aktif, tombol ditampilkan sebagai teks: {e:#}");
+            }
+        });
+    }
 
     // catch_up is off on purpose: commands sent while the bot was down should not run hours later.
     let mut stream = client
@@ -218,10 +218,9 @@ async fn connected(
                 }
             }
             update = stream.next() => match update {
-                Ok(Update::NewMessage(m)) => {
-                    tasks.spawn(dispatch::handle(app.clone(), m.into_inner()));
+                Ok(u) => {
+                    tasks.spawn(dispatch::on_update(app.clone(), u));
                 }
-                Ok(_) => {}
                 Err(InvocationError::Rpc(e)) if e.code == 401 => {
                     bail!("sesi sudah tidak berlaku ({}). Jalankan `ferrobot login`", e.name)
                 }
@@ -237,6 +236,9 @@ async fn connected(
     info!("Berhenti…");
     let drain = async { while tasks.join_next().await.is_some() {} };
     let _ = tokio::time::timeout(Duration::from_secs(5), drain).await;
+    if let Some(bot) = app.assistant.get() {
+        bot.stop();
+    }
     stream.sync_update_state().await.map_err(|e| anyhow!("{e}"))?;
     Ok(outcome)
 }

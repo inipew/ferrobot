@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::net::SocketAddrV4;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use grammers_client::{Client, SenderPool, tl};
 use grammers_crypto::{AuthKey, aes};
@@ -20,15 +20,19 @@ use tokio::sync::mpsc;
 
 use crate::app::{App, Me};
 use crate::config::Config;
-use crate::plugin::Registry;
-use crate::script::Scripts;
 use crate::session::FileSession;
-use crate::store::Store;
 
 pub const ME: i64 = 100;
+/// A supergroup in which the owner is admin.
+pub const GROUP: i64 = 7000;
+/// The channel that the bot creates for its log.
+pub const LOG: i64 = 8000;
+pub const HELPER: i64 = 600;
 const KEY: [u8; 256] = [9; 256];
 
 type Reply = Result<Vec<u8>, &'static str>;
+/// The answer comes later, from someone else.
+const LATER: &str = "LATER";
 
 #[derive(Default)]
 pub struct World {
@@ -50,13 +54,50 @@ pub struct World {
     pub uploaded: Vec<u8>,
     pub uploaded_mime: String,
     pub unhandled: Vec<u32>,
+    /// `(user, rights)` of every change in the group.
+    pub banned: Vec<(i64, tl::types::ChatBannedRights)>,
+    pub default_rights: Option<tl::types::ChatBannedRights>,
+    channel_pts: i32,
     pts: i32,
     last_id: i32,
+    pub channels_made: usize,
+    /// The log channel was deleted.
+    pub log_gone: bool,
+    /// Views posted through the helper bot: chat, text, buttons.
+    pub shown: Vec<(i64, String, Buttons)>,
+    /// What the helper bot turned them into.
+    pub changed: Vec<(String, Buttons)>,
+    pub toasts: Vec<String>,
+    /// The bot's answer to the inline query, and who waits for it.
+    inline: Option<tl::types::InputBotInlineResult>,
+    waiting: Option<i64>,
+    to_user: Option<mpsc::UnboundedSender<Vec<u8>>>,
+    to_bot: Option<mpsc::UnboundedSender<Vec<u8>>>,
+}
+
+/// Rows of `(label, data or link)`.
+pub type Buttons = Vec<Vec<(String, String)>>;
+
+fn buttons(m: Option<tl::enums::ReplyMarkup>) -> Buttons {
+    let Some(tl::enums::ReplyMarkup::ReplyInlineMarkup(m)) = m else { return vec![] };
+    let one = |x: tl::enums::KeyboardInlineButton| {
+        let tl::enums::KeyboardInlineButton::Button(x) = x;
+        let to = match x.r#type {
+            tl::enums::InlineButtonType::Callback(c) => String::from_utf8(c.data).unwrap(),
+            tl::enums::InlineButtonType::Url(u) => u.url,
+            other => panic!("{other:?}"),
+        };
+        (x.text, to)
+    };
+    m.rows
+        .into_iter()
+        .map(|tl::enums::KeyboardInlineButtonRow::Row(r)| r.buttons.into_iter().map(one).collect())
+        .collect()
 }
 
 pub struct Server {
     pub world: Arc<Mutex<World>>,
-    _app: Arc<App>,
+    pub app: Arc<App>,
     push: mpsc::UnboundedSender<Vec<u8>>,
     _dir: tempfile::TempDir,
 }
@@ -90,6 +131,52 @@ pub fn user(id: i64, name: &str, contact: bool, bot: bool) -> tl::enums::User {
         1i32.serialize(&mut b);
     }
     tl::enums::User::from_bytes(&buf).unwrap()
+}
+
+fn helper() -> tl::enums::User {
+    let mut buf = vec![];
+    let mut b = |x: &[u8]| buf.extend_from_slice(x);
+    tl::types::User::CONSTRUCTOR_ID.serialize(&mut b);
+    (0b1011u32 | (1 << 14) | (1 << 19)).serialize(&mut b);
+    0u32.serialize(&mut b);
+    HELPER.serialize(&mut b);
+    (HELPER * 7).serialize(&mut b);
+    "Asisten".to_string().serialize(&mut b);
+    "asisten_bot".to_string().serialize(&mut b);
+    1i32.serialize(&mut b);
+    String::new().serialize(&mut b);
+    tl::enums::User::from_bytes(&buf).unwrap()
+}
+
+fn group() -> tl::enums::Chat {
+    chat(GROUP, "Grup Uji", 8)
+}
+
+/// `kind`: 5 for a channel, 8 for a supergroup.
+fn chat(id: i64, title: &str, kind: u32) -> tl::enums::Chat {
+    let mut buf = vec![];
+    let mut b = |x: &[u8]| buf.extend_from_slice(x);
+    tl::types::Channel::CONSTRUCTOR_ID.serialize(&mut b);
+    ((1u32 << kind) | (1 << 13)).serialize(&mut b);
+    0u32.serialize(&mut b);
+    id.serialize(&mut b);
+    (id * 7).serialize(&mut b);
+    title.to_string().serialize(&mut b);
+    tl::enums::ChatPhoto::Empty.serialize(&mut b);
+    1i32.serialize(&mut b);
+    tl::enums::Chat::from_bytes(&buf).unwrap()
+}
+
+/// A message in [`GROUP`].
+pub fn in_group(id: i32, from: i64, text: &str) -> tl::types::Message {
+    in_chat(GROUP, id, from, text)
+}
+
+fn in_chat(chat: i64, id: i32, from: i64, text: &str) -> tl::types::Message {
+    let mut m = message(id, from, from == ME, text);
+    m.peer_id = tl::types::PeerChannel { channel_id: chat }.into();
+    m.from_id = Some(tl::types::PeerUser { user_id: from }.into());
+    m
 }
 
 /// A private message as stored by the server.
@@ -188,6 +275,25 @@ fn config() -> Vec<u8> {
 const OWN_FILE: i64 = 5555;
 
 impl World {
+    fn ask_bot(&self, from: i64, query: &str) {
+        self.tell_bot(
+            tl::types::UpdateBotInlineQuery {
+                query_id: 1,
+                user_id: from,
+                query: query.into(),
+                geo: None,
+                peer_type: None,
+                offset: String::new(),
+            }
+            .into(),
+        );
+    }
+
+    fn tell_bot(&self, update: tl::enums::Update) {
+        let u = tl::enums::Updates::UpdateShort(tl::types::UpdateShort { update, date: 1 });
+        self.to_bot.as_ref().unwrap().send(u.to_bytes()).unwrap();
+    }
+
     fn next_pts(&mut self) -> i32 {
         self.pts += 1;
         self.pts
@@ -200,23 +306,66 @@ impl World {
                 assert_eq!(u.access_hash, u.user_id * 7, "wrong access hash");
                 u.user_id
             }
+            tl::enums::InputPeer::Channel(c) => {
+                assert_eq!(c.access_hash, c.channel_id * 7, "wrong access hash");
+                c.channel_id
+            }
             _ => panic!("unexpected peer {p:?}"),
         }
     }
 
-    fn sent(&mut self, peer: &tl::enums::InputPeer, text: String) -> Reply {
-        self.sent.push((Self::peer(peer), text));
+    /// Answers a send like Telegram: short for plain text to a user, else with the whole
+    /// message, which the client then also treats as an update.
+    fn sent(
+        &mut self,
+        peer: &tl::enums::InputPeer,
+        text: String,
+        media: Option<tl::enums::MessageMedia>,
+        random_id: i64,
+    ) -> Reply {
+        let to = Self::peer(peer);
+        let channel = to == GROUP || to == LOG;
+        if to == LOG && self.log_gone {
+            return Err("CHANNEL_PRIVATE");
+        }
+        let label = if media.is_some() { "[media]" } else { "" };
+        self.sent.push((to, format!("{label}{text}")));
         self.last_id += 1;
-        let pts = self.next_pts();
-        Ok(tl::enums::Updates::UpdateShortSentMessage(tl::types::UpdateShortSentMessage {
-            out: true,
-            id: self.last_id,
-            pts,
-            pts_count: 1,
+        let id = self.last_id;
+        if media.is_none() && !channel {
+            let pts = self.next_pts();
+            self.messages.insert(id, message(id, to, to != ME, &text));
+            return Ok(tl::enums::Updates::UpdateShortSentMessage(
+                tl::types::UpdateShortSentMessage {
+                    out: true,
+                    id,
+                    pts,
+                    pts_count: 1,
+                    date: 1,
+                    media: None,
+                    entities: None,
+                    ttl_period: None,
+                },
+            )
+            .to_bytes());
+        }
+        let mut m = if channel { in_chat(to, id, ME, &text) } else { message(id, to, to != ME, &text) };
+        m.media = media;
+        self.messages.insert(id, m.clone());
+        let new = if channel {
+            self.channel_pts += 1;
+            let pts = self.channel_pts;
+            tl::types::UpdateNewChannelMessage { message: m.into(), pts, pts_count: 1 }.into()
+        } else {
+            let pts = self.next_pts();
+            tl::types::UpdateNewMessage { message: m.into(), pts, pts_count: 1 }.into()
+        };
+        Ok(tl::enums::Updates::Updates(tl::types::Updates {
+            updates: vec![tl::types::UpdateMessageId { id, random_id }.into(), new],
+            users: self.users.values().cloned().collect(),
+            chats: vec![group(), chat(LOG, "Ferrobot Log", 5)],
             date: 1,
-            media: None,
-            entities: None,
-            ttl_period: None,
+            seq: 0,
         })
         .to_bytes())
     }
@@ -225,7 +374,7 @@ impl World {
         Ok(bytes(&tl::enums::messages::Messages::Messages(tl::types::messages::Messages {
             messages: messages.into_iter().map(tl::enums::Message::Message).collect(),
             topics: vec![],
-            chats: vec![],
+            chats: vec![group()],
             users: self.users.values().cloned().collect(),
         })))
     }
@@ -239,7 +388,8 @@ impl World {
         Ok(i.emoji.clone())
     }
 
-    fn answer(&mut self, body: &[u8]) -> Reply {
+    /// `req` is the ID of the request, `bot` tells which account sent it.
+    fn answer(&mut self, body: &[u8], req: i64, bot: bool) -> Reply {
         use tl::functions as f;
         let id = u32::from_le_bytes(body[..4].try_into().unwrap());
         macro_rules! call {
@@ -264,10 +414,13 @@ impl World {
                     tl::types::updates::DifferenceEmpty { date: 1, seq: 0 },
                 )))
             }
-            f::messages::GetMessages::CONSTRUCTOR_ID => {
-                let r = call!(f::messages::GetMessages);
-                let found = r
-                    .id
+            f::messages::GetMessages::CONSTRUCTOR_ID | f::channels::GetMessages::CONSTRUCTOR_ID => {
+                let wanted = if id == f::messages::GetMessages::CONSTRUCTOR_ID {
+                    call!(f::messages::GetMessages).id
+                } else {
+                    call!(f::channels::GetMessages).id
+                };
+                let found = wanted
                     .iter()
                     .filter_map(|x| match x {
                         tl::enums::InputMessage::Id(x) => self.messages.get(&x.id).cloned(),
@@ -292,6 +445,7 @@ impl World {
                     .iter()
                     .map(|u| match u {
                         tl::enums::InputUser::User(u) => self.users[&u.user_id].clone(),
+                        _ if bot => helper(),
                         _ => self.users[&ME].clone(),
                     })
                     .collect();
@@ -299,11 +453,23 @@ impl World {
             }
             f::messages::SendMessage::CONSTRUCTOR_ID => {
                 let r = call!(f::messages::SendMessage);
-                self.sent(&r.peer, r.message)
+                self.sent(&r.peer, r.message, None, r.random_id)
             }
             f::messages::SendMedia::CONSTRUCTOR_ID => {
                 let r = call!(f::messages::SendMedia);
-                self.sent(&r.peer, format!("[media]{}", r.message))
+                let id = match &r.media {
+                    tl::enums::InputMedia::Document(d) => match &d.id {
+                        tl::enums::InputDocument::Document(d) => d.id,
+                        _ => 0,
+                    },
+                    _ => OWN_FILE,
+                };
+                self.sent(&r.peer, r.message, Some(document(id, "x/y", 1, vec![])), r.random_id)
+            }
+            f::messages::ForwardMessages::CONSTRUCTOR_ID => {
+                let r = call!(f::messages::ForwardMessages);
+                let m = self.messages[&r.id[0]].clone();
+                self.sent(&r.to_peer, m.message, m.media, r.random_id[0])
             }
             f::messages::EditMessage::CONSTRUCTOR_ID => {
                 let r = call!(f::messages::EditMessage);
@@ -318,6 +484,128 @@ impl World {
                 Ok(bytes(&tl::enums::messages::AffectedMessages::Messages(
                     tl::types::messages::AffectedMessages { pts: self.pts, pts_count: n },
                 )))
+            }
+            f::channels::DeleteMessages::CONSTRUCTOR_ID => {
+                let r = call!(f::channels::DeleteMessages);
+                let n = r.id.len() as i32;
+                self.deleted.extend(r.id);
+                self.channel_pts += n;
+                Ok(bytes(&tl::enums::messages::AffectedMessages::Messages(
+                    tl::types::messages::AffectedMessages { pts: self.channel_pts, pts_count: n },
+                )))
+            }
+            f::channels::GetChannels::CONSTRUCTOR_ID => Ok(bytes(
+                &tl::enums::messages::Chats::Chats(tl::types::messages::Chats { chats: vec![group()] }),
+            )),
+            f::channels::EditBanned::CONSTRUCTOR_ID => {
+                let r = call!(f::channels::EditBanned);
+                let tl::enums::ChatBannedRights::Rights(rights) = r.banned_rights;
+                self.banned.push((Self::peer(&r.participant), rights));
+                Ok(no_updates())
+            }
+            f::messages::EditChatDefaultBannedRights::CONSTRUCTOR_ID => {
+                let r = call!(f::messages::EditChatDefaultBannedRights);
+                let tl::enums::ChatBannedRights::Rights(rights) = r.banned_rights;
+                self.default_rights = Some(rights);
+                Ok(no_updates())
+            }
+            f::channels::CreateChannel::CONSTRUCTOR_ID => {
+                self.channels_made += 1;
+                self.log_gone = false;
+                Ok(tl::enums::Updates::Updates(tl::types::Updates {
+                    updates: vec![],
+                    users: vec![],
+                    chats: vec![chat(LOG, "Ferrobot Log", 5)],
+                    date: 1,
+                    seq: 0,
+                })
+                .to_bytes())
+            }
+            f::contacts::ResolveUsername::CONSTRUCTOR_ID => {
+                Ok(bytes(&tl::enums::contacts::ResolvedPeer::Peer(
+                    tl::types::contacts::ResolvedPeer {
+                        peer: tl::types::PeerUser { user_id: HELPER }.into(),
+                        chats: vec![],
+                        users: vec![helper()],
+                    },
+                )))
+            }
+            f::messages::GetInlineBotResults::CONSTRUCTOR_ID => {
+                let r = call!(f::messages::GetInlineBotResults);
+                self.waiting = Some(req);
+                self.ask_bot(ME, &r.query);
+                Err(LATER)
+            }
+            f::messages::SetInlineBotResults::CONSTRUCTOR_ID => {
+                assert!(bot);
+                let r = call!(f::messages::SetInlineBotResults);
+                self.inline = r.results.into_iter().next().map(|x| match x {
+                    tl::enums::InputBotInlineResult::Result(x) => x,
+                    other => panic!("{other:?}"),
+                });
+                if let Some(req) = self.waiting.take() {
+                    let results = self.inline.iter().map(|x| {
+                        tl::types::BotInlineResult {
+                            id: x.id.clone(),
+                            r#type: x.r#type.clone(),
+                            title: None,
+                            description: None,
+                            url: None,
+                            thumb: None,
+                            content: None,
+                            send_message: tl::types::BotInlineMessageText {
+                                no_webpage: true,
+                                invert_media: false,
+                                message: String::new(),
+                                entities: None,
+                                reply_markup: None,
+                            }
+                            .into(),
+                        }
+                        .into()
+                    });
+                    let found = tl::types::messages::BotResults {
+                        gallery: false,
+                        query_id: 1,
+                        next_offset: None,
+                        switch_pm: None,
+                        switch_webview: None,
+                        results: results.collect(),
+                        cache_time: 0,
+                        users: vec![],
+                    };
+                    let mut b = 0xf35c6d01u32.to_le_bytes().to_vec();
+                    b.extend(req.to_le_bytes());
+                    b.extend(bytes(&tl::enums::messages::BotResults::Results(found)));
+                    self.to_user.as_ref().unwrap().send(b).unwrap();
+                }
+                Ok(bytes(&true))
+            }
+            f::messages::SendInlineBotResult::CONSTRUCTOR_ID => {
+                let r = call!(f::messages::SendInlineBotResult);
+                let x = self.inline.take().unwrap();
+                assert_eq!(x.id, r.id);
+                let tl::enums::InputBotInlineMessage::Text(t) = x.send_message else { panic!() };
+                self.shown.push((Self::peer(&r.peer), t.message, buttons(t.reply_markup)));
+                Ok(no_updates())
+            }
+            f::messages::EditInlineBotMessage::CONSTRUCTOR_ID => {
+                assert!(bot);
+                let r = call!(f::messages::EditInlineBotMessage);
+                self.changed.push((r.message.unwrap(), buttons(r.reply_markup)));
+                Ok(bytes(&true))
+            }
+            f::messages::SetBotCallbackAnswer::CONSTRUCTOR_ID => {
+                let r = call!(f::messages::SetBotCallbackAnswer);
+                self.toasts.extend(r.message);
+                Ok(bytes(&true))
+            }
+            f::help::GetNearestDc::CONSTRUCTOR_ID => {
+                Ok(bytes(&tl::enums::NearestDc::Dc(tl::types::NearestDc {
+                    country: "ID".into(),
+                    this_dc: 2,
+                    nearest_dc: 2,
+                })))
             }
             f::contacts::Block::CONSTRUCTOR_ID => {
                 let r = call!(f::contacts::Block);
@@ -422,6 +710,7 @@ async fn serve(
     mut sock: TcpStream,
     world: Arc<Mutex<World>>,
     mut pushes: mpsc::UnboundedReceiver<Vec<u8>>,
+    bot: bool,
 ) {
     let (mut rx, mut tx) = sock.split();
     let (mut session, mut seq, mut count) = ([0u8; 8], 0i32, 0i64);
@@ -459,7 +748,8 @@ async fn serve(
                 }
                 let mut r = 0xf35c6d01u32.to_le_bytes().to_vec();
                 r.extend(id.to_le_bytes());
-                match world.lock().unwrap().answer(&body) {
+                match world.lock().unwrap().answer(&body, id, bot) {
+                    Err(LATER) => continue,
                     Ok(b) => r.extend(b),
                     Err(name) => {
                         r.extend(0x2144ca19u32.to_le_bytes());
@@ -498,59 +788,99 @@ async fn serve(
     }
 }
 
+/// A session that is already logged in to the server at `port`.
+async fn session(path: std::path::PathBuf, port: u16, id: i64) -> Arc<FileSession> {
+    let session = Arc::new(FileSession::open(path).unwrap());
+    let mut dc = session.dc_option(2).unwrap().unwrap();
+    dc.auth_key = Some(KEY);
+    dc.ipv4 = SocketAddrV4::new([127, 0, 0, 1].into(), port);
+    session.set_dc_option(&dc).await.unwrap();
+    session.set_home_dc_id(2).await.unwrap();
+    let me = PeerInfo::User {
+        id,
+        auth: Some(PeerAuth::from_hash(id * 7)),
+        bot: Some(id == HELPER),
+        is_self: Some(true),
+    };
+    session.cache_peer(me).await.unwrap();
+    session
+}
+
 impl Server {
+    /// Adds the helper bot, with its own connection.
+    pub async fn with_helper(self) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (push, pushes) = mpsc::unbounded_channel();
+        self.world.lock().unwrap().to_bot = Some(push);
+        let w = self.world.clone();
+        tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            serve(sock, w, pushes, true).await;
+        });
+        let session = session(self.app.config.data_dir.join("bot.json"), port, HELPER).await;
+        crate::assistant::connect(self.app.clone(), session, "", Default::default())
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        self
+    }
+
+    /// Someone presses a button of a view.
+    pub fn press(&self, from: i64, data: &str) {
+        self.world.lock().unwrap().tell_bot(
+            tl::types::UpdateInlineBotCallbackQuery {
+                query_id: 2,
+                user_id: from,
+                msg_id: tl::types::InputBotInlineMessageId { dc_id: 2, id: 1, access_hash: 1 }
+                    .into(),
+                chat_instance: 1,
+                data: Some(data.as_bytes().to_vec()),
+                game_short_name: None,
+            }
+            .into(),
+        );
+    }
+
+    /// Someone types `@asisten_bot query`.
+    pub fn inline_query(&self, from: i64, query: &str) {
+        self.world.lock().unwrap().ask_bot(from, query);
+    }
+
     /// Starts the server and a complete bot that is connected to it.
     pub async fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
+        let (push, pushes) = mpsc::unbounded_channel();
         let world = Arc::new(Mutex::new(World {
             pts: 1,
+            channel_pts: 1,
             last_id: 9000,
             pack_limit: 120,
+            to_user: Some(push.clone()),
             users: [(ME, user(ME, "Pew", false, false))].into(),
             ..World::default()
         }));
-        let (push, pushes) = mpsc::unbounded_channel();
         let w = world.clone();
         tokio::spawn(async move {
             let (sock, _) = listener.accept().await.unwrap();
-            serve(sock, w, pushes).await;
+            serve(sock, w, pushes, false).await;
         });
 
         let dir = tempfile::tempdir().unwrap();
-        let mut config: Config = toml::from_str("api_id = 1\napi_hash = 'x'").unwrap();
+        let mut config: Config = toml::from_str("api_id = 1\napi_hash = 'x'\nenable_shell = true").unwrap();
         config.data_dir = dir.path().into();
-        let session = Arc::new(FileSession::open(config.session_file()).unwrap());
-        let mut dc = session.dc_option(2).unwrap().unwrap();
-        dc.auth_key = Some(KEY);
-        dc.ipv4 = SocketAddrV4::new([127, 0, 0, 1].into(), port);
-        session.set_dc_option(&dc).await.unwrap();
-        session.set_home_dc_id(2).await.unwrap();
-        let me = PeerInfo::User {
-            id: ME,
-            auth: Some(PeerAuth::from_hash(ME * 7)),
-            bot: Some(false),
-            is_self: Some(true),
-        };
-        session.cache_peer(me).await.unwrap();
+        let session = session(config.session_file(), port, ME).await;
 
         let SenderPool { runner, updates, handle } = SenderPool::new(session.clone(), 1);
         tokio::spawn(runner.run());
         let client = Client::new(handle);
         assert!(client.is_authorized().await.unwrap());
-        let store = Arc::new(Store::open(config.store_file()).unwrap());
-        let app = Arc::new(App {
-            client: client.clone(),
-            session,
-            scripts: Scripts::new(config.scripts_dir(), store.clone()),
-            store,
-            config,
-            me: Me { id: PeerId::user(ME).unwrap(), name: "Pew".into() },
-            started: Instant::now(),
-            registry: Registry::new(crate::plugins::all()),
-            control: mpsc::channel(1).0,
-            users: Default::default(),
-        });
+        let id = PeerId::user(ME).unwrap();
+        let peer = session.peer_ref(id).await.unwrap().unwrap();
+        let me = Me { id, name: "Pew".into(), peer };
+        let app =
+            Arc::new(App::new(client.clone(), session, config, me, mpsc::channel(1).0).unwrap());
         let mut stream = client
             .stream_updates(updates, UpdatesConfiguration { catch_up: false })
             .await
@@ -558,14 +888,12 @@ impl Server {
         let a = app.clone();
         tokio::spawn(async move {
             while let Ok(u) = stream.next().await {
-                if let grammers_client::update::Update::NewMessage(m) = u {
-                    tokio::spawn(crate::dispatch::handle(a.clone(), m.into_inner()));
-                }
+                tokio::spawn(crate::dispatch::on_update(a.clone(), u));
             }
         });
         // Lets the stream ask for its starting point before the first message arrives.
         tokio::time::sleep(Duration::from_millis(100)).await;
-        Self { world, _app: app, push, _dir: dir }
+        Self { world, app, push, _dir: dir }
     }
 
     pub fn add_user(&self, id: i64, name: &str, contact: bool, bot: bool) {
@@ -599,15 +927,36 @@ impl Server {
 
     /// Delivers a full message, with the details of everyone involved.
     pub fn full(&self, m: tl::types::Message) {
+        self.deliver(m, false);
+    }
+
+    /// Reports an edit of a message.
+    pub fn edit(&self, m: tl::types::Message) {
+        self.deliver(m, true);
+    }
+
+    fn deliver(&self, m: tl::types::Message, edit: bool) {
         let mut w = self.world.lock().unwrap();
         w.messages.insert(m.id, m.clone());
-        let pts = w.next_pts();
+        let channel = matches!(m.peer_id, tl::enums::Peer::Channel(_));
+        let message = m.into();
+        let update = if channel {
+            w.channel_pts += 1;
+            let pts = w.channel_pts;
+            assert!(!edit, "not needed yet");
+            tl::types::UpdateNewChannelMessage { message, pts, pts_count: 1 }.into()
+        } else {
+            let pts = w.next_pts();
+            if edit {
+                tl::types::UpdateEditMessage { message, pts, pts_count: 1 }.into()
+            } else {
+                tl::types::UpdateNewMessage { message, pts, pts_count: 1 }.into()
+            }
+        };
         let u = tl::types::Updates {
-            updates: vec![
-                tl::types::UpdateNewMessage { message: m.into(), pts, pts_count: 1 }.into(),
-            ],
+            updates: vec![update],
             users: w.users.values().cloned().collect(),
-            chats: vec![],
+            chats: vec![group()],
             date: 1,
             seq: 0,
         };
@@ -616,7 +965,16 @@ impl Server {
 
     /// Waits until the condition holds; fails with the server's state after 5 seconds.
     pub async fn until(&self, what: &str, f: impl Fn(&World) -> bool) {
-        for _ in 0..250 {
+        self.wait(what, 250, f).await;
+    }
+
+    /// For things that take a few seconds by design.
+    pub async fn until_slow(&self, what: &str, f: impl Fn(&World) -> bool) {
+        self.wait(what, 750, f).await;
+    }
+
+    async fn wait(&self, what: &str, tries: u32, f: impl Fn(&World) -> bool) {
+        for _ in 0..tries {
             if f(&self.world.lock().unwrap()) {
                 return;
             }

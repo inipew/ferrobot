@@ -14,10 +14,11 @@ use tracing::{info, warn};
 
 use super::{afk, content::Content};
 use crate::app::{App, MARK};
-use crate::cmd;
+use crate::ui::{Button, Keyboard, Text, View, raw};
+use crate::{action, cmd};
 use crate::ctx::{Ctx, Target, mention, peer_name, split_first};
-use crate::plugin::{Command, Event, Flow, Plugin, parse_command};
-use crate::util::esc;
+use crate::plugin::{ActionFn, Answer, Command, Press, Event, Flow, Plugin, parse_command};
+use crate::util::{esc, fill};
 
 /// Decisions about people: allowed or explicitly not.
 const PEOPLE: &str = "pm_ok";
@@ -104,12 +105,9 @@ async fn has_history(app: &App, chat: PeerRef) -> Result<bool> {
     Ok(false)
 }
 
-fn fill(template: &str, name: &str, count: u32, limit: u32) -> String {
-    // The name goes last: someone called "{limit}" must not change the numbers.
-    template
-        .replace("{count}", &count.to_string())
-        .replace("{limit}", &limit.to_string())
-        .replace("{name}", &esc(name))
+fn notice(template: &str, name: &str, count: u32, limit: u32) -> String {
+    let (count, limit) = (count.to_string(), limit.to_string());
+    fill(template, &[("name", &esc(name)), ("count", &count), ("limit", &limit)])
 }
 
 async fn set_blocked(app: &App, peer: PeerRef, blocked: bool) -> Result<()> {
@@ -186,7 +184,10 @@ impl PmPermit {
         app.store.set(WARNED, &key, &w)?;
         let custom: Option<Content> = app.store.get(SETTINGS, "text");
         let template = custom.as_ref().map_or(DEFAULT_TEXT, |c| &c.html);
-        let mut text = fill(template, &name, w.count, limit);
+        let mut text = notice(template, &name, w.count, limit);
+        // Links rather than buttons: this message is replaced later, so its ID is needed.
+        let (html, keys) = Keyboard::extract(&text);
+        text = View::html(html).keys(keys).as_text();
         if let Some(a) = away {
             text += &format!("\n\n{a}");
         }
@@ -235,6 +236,10 @@ impl Plugin for PmPermit {
             cmd!(Owner, ["block"], "[user]", "Blokir", block),
             cmd!(Owner, ["unblock"], "[user]", "Buka blokir", unblock),
         ]
+    }
+
+    fn actions(&self) -> Vec<(&'static str, ActionFn)> {
+        vec![action!("pm", press)]
     }
 
     async fn on_message(&self, ev: &Event<'_>) -> Result<Flow> {
@@ -302,31 +307,68 @@ async fn settings(c: &Ctx) -> Result<()> {
         }
         _ => bail!("lihat: help pmpermit"),
     }
-    let show = |k, d| if flag(&c.app, k, d) { "on" } else { "off" };
-    let mut out = format!(
-        "<b>🛡 PM permit: {}</b>\nBatas pesan: {}\nBlokir setelah batas: {}\n\
-         Kontak langsung lolos: {}\nYang pernah chat langsung lolos: {}",
-        show("on", false),
-        limit(&c.app),
-        show("blokir", true),
-        show("kontak", true),
-        show("riwayat", true)
-    );
+    let mut status = None;
     let id = c.msg.peer_id();
     if id.kind() == PeerKind::User && id != c.app.me.id {
         let peer = c.app.client.resolve_peer(c.chat().await?).await?;
         if let grammers_client::peer::Peer::User(u) = &peer {
-            let status = match known_reason(&c.app, u) {
+            let what = match known_reason(&c.app, u) {
                 Some(why) => format!("lolos ({why})"),
                 None => {
                     let w: Warned = store.get(WARNED, &id.to_string()).unwrap_or_default();
                     format!("disaring, {} pesan", w.count)
                 }
             };
-            out += &format!("\n\n{}: {}", esc(&peer_name(&peer)), esc(&status));
+            status = Some((peer_name(&peer), what));
         }
     }
-    c.say(out).await
+    c.show(panel(&c.app, status)).await
+}
+
+const SWITCHES: [(&str, bool, &str, &str); 4] = [
+    ("on", false, "Aktif", "PM permit aktif"),
+    ("blokir", true, "Blokir", "Blokir setelah batas"),
+    ("kontak", true, "Kontak", "Kontak langsung lolos"),
+    ("riwayat", true, "Pernah chat", "Yang pernah chat langsung lolos"),
+];
+
+/// `status`: the person in whose chat the panel was opened, and what applies to them.
+fn panel(app: &App, status: Option<(String, String)>) -> View {
+    let mut text = Text::new().title("🛡 PM permit");
+    for (key, default, _, long) in SWITCHES {
+        text = text.switch(long, flag(app, key, default));
+    }
+    text = text.field("Batas pesan", limit(app).to_string());
+    if let Some((name, what)) = status {
+        text = text.blank().field(&name, what);
+    }
+    let keys = Keyboard::new()
+        .grid(
+            2,
+            SWITCHES.map(|(key, d, short, _)| Button::toggle(short, flag(app, key, d), "pm", key)),
+        )
+        .row([
+            Button::call("➖", "pm", "limit -1"),
+            Button::call(format!("Batas {}", limit(app)), "pm", "limit 0"),
+            Button::call("➕", "pm", "limit 1"),
+        ])
+        .close();
+    View::new(text).keys(keys)
+}
+
+async fn press(p: &Press) -> Result<Answer> {
+    let store = &p.app.store;
+    match split_first(&p.arg) {
+        ("limit", step) => {
+            let n = limit(&p.app).saturating_add_signed(step.parse()?).clamp(1, 50);
+            store.set(SETTINGS, "limit", &n)?;
+        }
+        (key, _) => match SWITCHES.iter().find(|x| x.0 == key) {
+            Some((key, d, ..)) => store.set(SETTINGS, key, &!flag(&p.app, key, *d))?,
+            None => bail!("tombol tidak dikenal"),
+        },
+    }
+    Ok(Answer::View(panel(&p.app, None)))
 }
 
 async fn set_text(c: &Ctx) -> Result<()> {
@@ -336,7 +378,7 @@ async fn set_text(c: &Ctx) -> Result<()> {
     }
     let content = Content::capture(c, &c.args).await?;
     c.app.store.set(SETTINGS, "text", &content)?;
-    let sample = fill(&content.html, "Budi", 1, limit(&c.app));
+    let sample = notice(&content.html, "Budi", 1, limit(&c.app));
     c.say(format!("✅ Teks peringatan diganti. Contoh:\n\n{sample}")).await
 }
 
@@ -373,13 +415,13 @@ async fn approved(c: &Ctx) -> Result<()> {
             && let Some(p) = person(&c.app, id).filter(|p| p.allowed)
         {
             let name = if p.name.is_empty() { &key } else { &p.name };
-            lines.push(format!("• {} ({})", mention(id, name), esc(&p.why)));
+            lines.push(raw(format!("{} ({})", mention(id, name), esc(&p.why))));
         }
     }
     if lines.is_empty() {
         return c.say("Belum ada yang diizinkan secara khusus").await;
     }
-    c.say(format!("<b>Boleh PM</b>\n{}", lines.join("\n"))).await
+    c.show(Text::new().title("Boleh PM").items(lines)).await
 }
 
 async fn block(c: &Ctx) -> Result<()> {
@@ -397,11 +439,11 @@ async fn unblock(c: &Ctx) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::fill;
+    use super::notice;
 
     #[test]
     fn template() {
-        assert_eq!(fill("{name} {count}/{limit}", "<b>", 2, 5), "&lt;b&gt; 2/5");
-        assert_eq!(fill("{name} {limit}", "{limit}", 2, 5), "{limit} 5");
+        assert_eq!(notice("{name} {count}/{limit}", "<b>", 2, 5), "&lt;b&gt; 2/5");
+        assert_eq!(notice("{name} {limit}", "{limit}", 2, 5), "{limit} 5");
     }
 }

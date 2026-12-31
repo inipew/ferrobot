@@ -66,7 +66,7 @@ async fn install(c: &Ctx) -> Result<()> {
         .and_then(|n| n.strip_suffix(".rhai"))
         .context("reply ke file .rhai")?
         .to_lowercase();
-    if c.app.registry.find(&name).is_some() {
+    if c.app.is_reserved(&name) {
         bail!("{name} bentrok dengan command bawaan");
     }
     if doc.size().is_none_or(|s| s > MAX_SCRIPT) {
@@ -92,7 +92,7 @@ async fn uninstall(c: &Ctx) -> Result<()> {
 }
 
 async fn reload(c: &Ctx) -> Result<()> {
-    let (n, errors) = c.app.scripts.reload(|n| c.app.registry.find(n).is_some())?;
+    let (n, errors) = c.app.scripts.reload(|n| c.app.is_reserved(n))?;
     let mut out = format!("🧩 {n} script dimuat");
     for e in errors {
         write!(out, "\n⚠️ {}", esc(&e))?;

@@ -1,7 +1,6 @@
 //! Feeds hand-built Telegram messages through the dispatcher, without a network.
 
 use std::sync::Arc;
-use std::time::Instant;
 
 use grammers_client::message::{InputMessage, Message};
 use grammers_client::peer::Peer;
@@ -14,10 +13,7 @@ use crate::app::{App, MARK, Me};
 use crate::config::Config;
 use crate::ctx::{reply_id_of, topic_of};
 use crate::dispatch::{SUDO, handle};
-use crate::plugin::Registry;
-use crate::script::Scripts;
 use crate::session::FileSession;
-use crate::store::Store;
 
 const ME: i64 = 100;
 const FRIEND: i64 = 200;
@@ -28,19 +24,9 @@ fn app(dir: &std::path::Path) -> Arc<App> {
     let session = Arc::new(FileSession::open(config.session_file()).unwrap());
     // The runner is dropped, so every request fails at once instead of going out.
     let client = Client::new(SenderPool::new(session.clone(), 1).handle);
-    let store = Arc::new(Store::open(config.store_file()).unwrap());
-    Arc::new(App {
-        client,
-        session,
-        scripts: Scripts::new(config.scripts_dir(), store.clone()),
-        store,
-        config,
-        me: Me { id: PeerId::user(ME).unwrap(), name: "me".into() },
-        started: Instant::now(),
-        registry: Registry::new(crate::plugins::all()),
-        control: mpsc::channel(1).0,
-        users: Default::default(),
-    })
+    let id = PeerId::user(ME).unwrap();
+    let me = Me { id, name: "me".into(), peer: id.to_ambient_ref() };
+    Arc::new(App::new(client, session, config, me, mpsc::channel(1).0).unwrap())
 }
 
 #[derive(Default)]

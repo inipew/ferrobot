@@ -79,6 +79,30 @@ impl Store {
         self.lock().get(ns).is_some_and(|m| m.contains_key(key))
     }
 
+    pub fn export(&self) -> Value {
+        serde_json::json!(*self.lock())
+    }
+
+    /// Replaces everything. The previous content is kept next to the file as `store.bak`.
+    pub fn import(&self, data: Value) -> Result<()> {
+        let new: Data = serde_json::from_value(data).context("isi backup tidak valid")?;
+        let mut d = self.lock();
+        write_private(&self.path.with_extension("bak"), &serde_json::to_vec_pretty(&*d)?)?;
+        self.save(&new)?;
+        *d = new;
+        Ok(())
+    }
+
+    /// Removes a whole namespace and returns how many entries it had.
+    pub fn clear(&self, ns: &str) -> Result<usize> {
+        let mut d = self.lock();
+        let n = d.remove(ns).map_or(0, |m| m.len());
+        if n > 0 {
+            self.save(&d)?;
+        }
+        Ok(n)
+    }
+
     fn save(&self, d: &Data) -> Result<()> {
         write_private(&self.path, &serde_json::to_vec_pretty(d)?)
     }
@@ -101,5 +125,11 @@ mod tests {
         assert!(s.remove("notes:1", "b").unwrap());
         assert!(!s.remove("notes:1", "b").unwrap());
         assert!(!s.has("notes:1", "b"));
+
+        let backup = s.export();
+        assert_eq!(s.clear("notes:1").unwrap(), 1);
+        assert!(s.import(serde_json::json!([1])).is_err());
+        s.import(backup).unwrap();
+        assert!(s.has("notes:1", "hai"));
     }
 }

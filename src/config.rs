@@ -19,6 +19,9 @@ pub struct Config {
     /// socks5://[user:pass@]host:port
     #[serde(default)]
     pub proxy: Option<String>,
+    /// Token of a helper bot from @BotFather, which makes buttons possible.
+    #[serde(default)]
+    pub bot_token: Option<String>,
     /// Enables `.sh`. Anyone who can use your Telegram account can then run shell commands here.
     #[serde(default)]
     pub enable_shell: bool,
@@ -55,6 +58,10 @@ impl Config {
         if let Ok(v) = std::env::var("FERROBOT_PROXY") {
             cfg.proxy = Some(v).filter(|v| !v.is_empty());
         }
+        if let Ok(v) = std::env::var("FERROBOT_BOT_TOKEN") {
+            cfg.bot_token = Some(v);
+        }
+        cfg.bot_token = cfg.bot_token.filter(|t| !t.trim().is_empty());
         cfg.validate()?;
         Ok(cfg)
     }

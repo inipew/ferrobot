@@ -1,6 +1,6 @@
 [package]
 name = "ferrobot"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Telegram userbot in native Rust over MTProto"
@@ -15,6 +15,7 @@ grammers-client = { version = "0.12", features = ["html", "proxy"] }
 grammers-session = { version = "0.12", default-features = false, features = ["serde"] }
 grammers-mtsender = { version = "0.12", features = ["proxy"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+jiff = "0.2"
 rhai = { version = "1", features = ["sync", "serde"] }
 rpassword = "7"
 serde = { version = "1", features = ["derive"] }

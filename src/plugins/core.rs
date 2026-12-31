@@ -1,15 +1,18 @@
 use std::fmt::Write;
 use std::time::Instant;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use grammers_client::tl;
+use grammers_session::types::{PeerKind, PeerRef};
 
-use crate::app::Control;
-use crate::cmd;
-use crate::ctx::{Ctx, split_first};
-use crate::dispatch::SUDO;
-use crate::plugin::{Access, Command, Plugin};
+use crate::app::{App, Control, LOG};
+use crate::ctx::{Ctx, peer_name, reply_id_of, split_first};
+use crate::dispatch::{ALIAS, SUDO};
+use crate::plugin::{Access, ActionFn, Answer, Command, Plugin, Press};
+use crate::tasks::Task;
+use crate::ui::{Button, CLOSE, Keyboard, Text, View, b, code, raw};
 use crate::util::{esc, fmt_bytes, fmt_duration};
+use crate::{action, cmd};
 
 pub struct Core;
 
@@ -19,48 +22,121 @@ impl Plugin for Core {
     }
     fn commands(&self) -> Vec<Command> {
         vec![
-            cmd!(Sudo, ["help"], "[command]", "Daftar command atau detail satu command", help),
+            cmd!(Sudo, ["help"], "[command|plugin]", "Daftar command, isi satu plugin, atau detail satu command", help),
             cmd!(Sudo, ["ping"], "", "Ukur latensi MTProto", ping),
             cmd!(Sudo, ["alive"], "", "Status userbot dan mesin", alive),
             cmd!(Owner, ["sudo"], "[add|del]", "Kelola user yang boleh memakai command", sudo),
+            cmd!(Owner, ["alias"], "[nama] [command]", "Buat singkatan, misalnya: alias b ban 1d", alias),
+            cmd!(Owner, ["unalias"], "<nama>", "Hapus singkatan", unalias),
+            cmd!(Owner, ["tasks"], "", "Command yang sedang berjalan", tasks),
+            cmd!(Owner, ["cancel"], "[nomor|semua]", "Batalkan command: reply ke pesannya, atau pakai nomor dari tasks", cancel),
+            cmd!(Owner, ["logs"], "", "Kirim log program ke chat log", logs),
+            cmd!(Owner, ["logchat"], "[sini|saved|baru]", "Pilih chat untuk ringkasan, backup dan salinan media", logchat),
             cmd!(Owner, ["restart"], "", "Mulai ulang userbot", restart),
             cmd!(Owner, ["shutdown"], "", "Matikan userbot", shutdown),
         ]
     }
+    fn actions(&self) -> Vec<(&'static str, ActionFn)> {
+        vec![
+            action!("help", press_help),
+            action!("alive", press_alive),
+            action!("tasks", press_tasks),
+            action!("task", press_task),
+        ]
+    }
+}
+
+/// The main menu.
+pub fn menu(app: &App) -> View {
+    let p = app.config.prefix;
+    let scripts = app.scripts.list();
+    let plugins = &app.registry.plugins;
+    let total: usize = plugins.iter().map(|(_, c)| c.len()).sum();
+    let text = Text::new()
+        .title("🦀 Ferrobot")
+        .line(format!("{total} command, {} script", scripts.len()))
+        .hint("Pilih kelompok command:");
+    let names = plugins.iter().map(|(x, _)| x.name());
+    let names = names.chain((!scripts.is_empty()).then_some(OWN_SCRIPTS));
+    let keys = Keyboard::new().grid(3, names.map(|n| Button::call(n, "help", n))).close();
+
+    let mut full = Text::new().title("🦀 Ferrobot").blank();
+    let list = |names: Vec<&str>| {
+        names.into_iter().map(|n| code(n).to_string()).collect::<Vec<_>>().join(" ")
+    };
+    for (plugin, cmds) in plugins {
+        let names = cmds.iter().map(|c| c.names[0]).collect();
+        full = full.line(raw(format!("{}: {}", b(plugin.name()), list(names))));
+    }
+    if !scripts.is_empty() {
+        let names = scripts.iter().map(|(n, _)| n.as_str()).collect();
+        full = full.line(raw(format!("{}: {}", b("script kamu"), list(names))));
+    }
+    full = full.blank().line(raw(format!(
+        "Detail: {} atau {}",
+        code(format!("{p}help ban")),
+        code(format!("{p}help admin"))
+    )));
+    View::new(text).keys(keys).without_buttons(full)
+}
+
+/// Menu entry for the user's own scripts.
+const OWN_SCRIPTS: &str = "script kamu";
+
+/// The commands of one plugin.
+fn plugin_page(app: &App, name: &str, page: usize) -> Option<View> {
+    let p = app.config.prefix;
+    let mut text = Text::new().title(name);
+    let entry = |t: Text, line: String, help: &str| t.blank().line(code(line.trim())).line(help);
+    if name == OWN_SCRIPTS {
+        for (n, help) in app.scripts.list() {
+            text = entry(text, format!("{p}{n}"), &help);
+        }
+    } else {
+        let (_, cmds) = app.registry.plugins.iter().find(|(x, _)| x.name() == name)?;
+        for cmd in cmds {
+            text = entry(text, format!("{p}{} {}", cmd.names[0], cmd.usage), cmd.help);
+        }
+    }
+    let mut view = View::paged(&text, page, "help", name);
+    view.keys = view.keys.back("help", "");
+    Some(view)
+}
+
+async fn press_help(p: &Press) -> Result<Answer> {
+    if p.arg.is_empty() {
+        return Ok(Answer::View(menu(&p.app)));
+    }
+    let (name, page) = p.page();
+    plugin_page(&p.app, name, page).map(Answer::View).context("menu itu sudah tidak ada")
 }
 
 async fn help(c: &Ctx) -> Result<()> {
     let p = c.app.config.prefix;
     let wanted = c.args.trim_start_matches(p).to_lowercase();
-    if !wanted.is_empty() {
-        let Some(cmd) = c.app.registry.find(&wanted) else {
-            if let Some((n, h)) = c.app.scripts.list().into_iter().find(|(n, _)| *n == wanted) {
-                return c.say(format!("<code>{p}{n}</code> (script)\n{}", esc(&h))).await;
-            }
-            bail!("tidak ada command {wanted}");
-        };
-        let mut out =
-            format!("<code>{p}{} {}</code>\n{}", cmd.names[0], esc(cmd.usage), esc(cmd.help));
-        if cmd.names.len() > 1 {
-            write!(out, "\nAlias: {}", cmd.names[1..].join(", "))?;
+    if wanted.is_empty() {
+        return c.show(menu(&c.app)).await;
+    }
+    // Checked first: the page of a plugin includes the command of the same name.
+    if let Some(view) = plugin_page(&c.app, &wanted, 0) {
+        return c.show(view).await;
+    }
+    let Some(cmd) = c.app.registry.find(&wanted) else {
+        if let Some((n, h)) = c.app.scripts.list().into_iter().find(|(n, _)| *n == wanted) {
+            return c.show(Text::new().line(code(format!("{p}{n}"))).line(h)).await;
         }
-        if cmd.access == Access::Sudo {
-            out += "\nBisa dipakai sudo user";
+        match c.app.registry.similar(&wanted) {
+            Some(s) => bail!("tidak ada command {wanted}. Maksudmu {s}?"),
+            None => bail!("tidak ada command {wanted}"),
         }
-        return c.say(out).await;
-    }
-    let mut out = String::from("<b>🦀 Ferrobot</b>\n");
-    for (plugin, cmds) in &c.app.registry.plugins {
-        let names: Vec<_> = cmds.iter().map(|c| format!("<code>{}</code>", c.names[0])).collect();
-        write!(out, "\n<b>{}</b>: {}", plugin.name(), names.join(" "))?;
-    }
-    let scripts = c.app.scripts.list();
-    if !scripts.is_empty() {
-        let names: Vec<_> = scripts.iter().map(|(n, _)| format!("<code>{n}</code>")).collect();
-        write!(out, "\n<b>script kamu</b>: {}", names.join(" "))?;
-    }
-    write!(out, "\n\nDetail: <code>{p}help ban</code>")?;
-    c.say(out).await
+    };
+    let others = cmd.names[1..].join(", ");
+    let text = Text::new()
+        .line(code(format!("{p}{} {}", cmd.names[0], cmd.usage).trim()))
+        .line(cmd.help)
+        .field_opt("Alias", (!others.is_empty()).then_some(others))
+        .when(cmd.access == Access::Sudo, |t| t.hint("Bisa dipakai sudo user"));
+    c.show(text).await
 }
 
 async fn ping(c: &Ctx) -> Result<()> {
@@ -84,31 +160,73 @@ fn proc_kib(file: &str, key: &str) -> Option<u64> {
     line.split_whitespace().nth(1)?.parse().ok()
 }
 
+fn status(app: &App) -> View {
+    // Linux and Android only; other systems just leave these fields out.
+    let kib = |file, key| proc_kib(file, key).map(|n| n * 1024);
+    let memory = kib("/proc/meminfo", "MemTotal:").zip(kib("/proc/meminfo", "MemAvailable:"));
+    let load = std::fs::read_to_string("/proc/loadavg").ok();
+    let load = load.map(|l| l.split_whitespace().take(3).collect::<Vec<_>>().join(" "));
+    let mut text = Text::new()
+        .title(concat!("🦀 Ferrobot ", env!("CARGO_PKG_VERSION")))
+        .field("Akun", app.me.name.as_str())
+        .field("Uptime", fmt_duration(app.started.elapsed()))
+        .field("Bot asisten", match app.assistant.get() {
+            Some(a) => format!("@{}", a.username),
+            None => "tidak aktif".into(),
+        })
+        .section("Mesin")
+        .field("Platform", format!("{} {}", std::env::consts::OS, std::env::consts::ARCH))
+        .field_opt("Load", load)
+        .field_opt("RAM bot", kib("/proc/self/status", "VmRSS:").map(fmt_bytes));
+    if let Some((total, free)) = memory {
+        let used = total.saturating_sub(free);
+        text = text
+            .field("RAM mesin", format!("{} / {}", fmt_bytes(used), fmt_bytes(total)))
+            .bar(used, total);
+    }
+    let keys = Keyboard::new().row([
+        Button::call("🔄 Segarkan", "alive", ""),
+        Button::call("📖 Command", "help", ""),
+    ]);
+    View::new(text).keys(keys.close())
+}
+
 async fn alive(c: &Ctx) -> Result<()> {
-    let mut out = format!(
-        "<b>🦀 Ferrobot {}</b>\nAkun: {}\nUptime: {}\nPlatform: {} {}",
-        env!("CARGO_PKG_VERSION"),
-        esc(&c.app.me.name),
-        fmt_duration(c.app.started.elapsed()),
-        std::env::consts::OS,
-        std::env::consts::ARCH,
-    );
-    // Linux and Android only; other systems just skip these lines.
-    if let Some(rss) = proc_kib("/proc/self/status", "VmRSS:") {
-        write!(out, "\nRAM bot: {}", fmt_bytes(rss * 1024))?;
+    c.show(status(&c.app)).await
+}
+
+async fn press_alive(p: &Press) -> Result<Answer> {
+    Ok(Answer::View(status(&p.app)))
+}
+
+/// Where summaries, notices, backups and media copies go.
+async fn logchat(c: &Ctx) -> Result<()> {
+    let id = c.msg.peer_id();
+    let set = |peer: PeerRef| c.app.store.set(LOG, "chat", &peer);
+    match c.args.as_str() {
+        "" => {}
+        "sini" if id.kind() == PeerKind::User && id != c.app.me.id => {
+            bail!("log berisi data pribadimu, jadi tidak bisa ke PM orang lain")
+        }
+        "sini" => set(c.chat().await?)?,
+        "saved" => set(c.app.me.peer)?,
+        "baru" => drop(c.app.store.remove(LOG, "chat")?),
+        _ => bail!("pakai: logchat [sini|saved|baru]"),
     }
-    if let (Some(total), Some(free)) = (
-        proc_kib("/proc/meminfo", "MemTotal:"),
-        proc_kib("/proc/meminfo", "MemAvailable:"),
-    ) {
-        let used = total.saturating_sub(free) * 1024;
-        write!(out, "\nRAM mesin: {} / {}", fmt_bytes(used), fmt_bytes(total * 1024))?;
-    }
-    if let Ok(load) = std::fs::read_to_string("/proc/loadavg") {
-        let l: Vec<_> = load.split_whitespace().take(3).collect();
-        write!(out, "\nLoad: {}", l.join(" "))?;
-    }
-    c.say(out).await
+    let now = if c.args == "baru" {
+        c.app.log("📒 Log Ferrobot dikirim ke sini").await?;
+        "channel baru \"Ferrobot Log\"".to_string()
+    } else {
+        match c.app.store.get::<PeerRef>(LOG, "chat") {
+            Some(p) if p.id == c.app.me.id => "Saved Messages".into(),
+            Some(p) => peer_name(&c.app.client.resolve_peer(p).await?),
+            None => "belum ada, channel \"Ferrobot Log\" dibuat saat pertama dibutuhkan".into(),
+        }
+    };
+    let text = Text::new().title("📒 Chat log").field("Tujuan", now).when(c.args == "sini", |t| {
+        t.hint("Semua anggota chat ini bisa melihat ringkasan AFK, backup dan notes bermedia.")
+    });
+    c.show(text).await
 }
 
 async fn sudo(c: &Ctx) -> Result<()> {
@@ -140,6 +258,110 @@ async fn sudo(c: &Ctx) -> Result<()> {
         }
         _ => bail!("pakai: sudo [add|del]"),
     }
+}
+
+async fn alias(c: &Ctx) -> Result<()> {
+    let p = c.app.config.prefix;
+    let (name, target) = split_first(&c.args);
+    let name = name.trim_start_matches(p).to_lowercase();
+    if name.is_empty() {
+        let mut out = String::from("<b>Alias</b>");
+        for k in c.app.store.keys(ALIAS) {
+            let t: String = c.app.store.get(ALIAS, &k).unwrap_or_default();
+            write!(out, "\n<code>{p}{}</code> → <code>{p}{}</code>", esc(&k), esc(&t))?;
+        }
+        write!(out, "\n\nContoh: <code>{p}alias b ban 1d</code>")?;
+        return c.say(out).await;
+    }
+    let target = target.trim_start_matches(p);
+    let command = split_first(target).0.to_lowercase();
+    if !crate::script::valid_name(&name) {
+        bail!("nama alias harus huruf kecil, angka atau _");
+    }
+    if c.app.is_reserved(&name) || c.app.scripts.has(&name) {
+        bail!("{name} sudah nama command");
+    }
+    if !c.app.is_reserved(&command) && !c.app.scripts.has(&command) {
+        bail!("tidak ada command {command}");
+    }
+    c.app.store.set(ALIAS, &name, &target)?;
+    c.say(format!("✅ <code>{p}{name}</code> → <code>{p}{}</code>", esc(target))).await
+}
+
+async fn unalias(c: &Ctx) -> Result<()> {
+    let name = c.args.trim_start_matches(c.app.config.prefix).to_lowercase();
+    if !c.app.store.remove(ALIAS, &name)? {
+        bail!("tidak ada alias {name}");
+    }
+    c.say(format!("🗑 Alias <code>{}</code> dihapus", esc(&name))).await
+}
+
+/// Whether a task is the very command asking.
+fn is_self(c: &Ctx, t: &Task) -> bool {
+    t.chat == c.msg.peer_id() && t.message == c.msg.id()
+}
+
+fn task_list(list: Vec<Task>) -> View {
+    if list.is_empty() {
+        return Text::new().line("Tidak ada yang sedang berjalan").into();
+    }
+    let mut text = Text::new().title("Sedang berjalan");
+    for t in &list {
+        let time = fmt_duration(t.started.elapsed());
+        text = text.line(format!("{}. {} ({time})", t.id, t.label));
+    }
+    let stop = |t: &Task| Button::call(format!("🛑 {}", t.id), "task", t.id.to_string());
+    let keys = Keyboard::new().grid(4, list.iter().map(stop)).row([
+        Button::call("🔄 Segarkan", "tasks", ""),
+        Button::call("✖️ Tutup", CLOSE, ""),
+    ]);
+    View::new(text).keys(keys)
+}
+
+async fn tasks(c: &Ctx) -> Result<()> {
+    let list = c.app.tasks.list().into_iter().filter(|t| !is_self(c, t)).collect();
+    c.show(task_list(list)).await
+}
+
+async fn press_tasks(p: &Press) -> Result<Answer> {
+    Ok(Answer::View(task_list(p.app.tasks.list())))
+}
+
+async fn press_task(p: &Press) -> Result<Answer> {
+    let id: u32 = p.arg.parse()?;
+    let stopped = p.app.tasks.cancel(|t| t.id == id);
+    Ok(Answer::Toast(match stopped.first() {
+        Some(name) => format!("Dibatalkan: {name}"),
+        None => "Sudah selesai".into(),
+    }))
+}
+
+async fn cancel(c: &Ctx) -> Result<()> {
+    let replied = reply_id_of(&c.msg);
+    let stopped = match c.args.as_str() {
+        "semua" => c.app.tasks.cancel(|t| !is_self(c, t)),
+        "" => {
+            let id = replied.context("reply ke command-nya, atau tulis nomor dari tasks")?;
+            c.app.tasks.cancel(|t| t.chat == c.msg.peer_id() && t.message == id)
+        }
+        n => {
+            let n: u32 = n.parse().context("nomor tidak valid")?;
+            c.app.tasks.cancel(|t| t.id == n && !is_self(c, t))
+        }
+    };
+    if stopped.is_empty() {
+        bail!("tidak ada yang bisa dibatalkan");
+    }
+    c.say(format!("🛑 Dibatalkan: {}", esc(&stopped.join(", ")))).await
+}
+
+async fn logs(c: &Ctx) -> Result<()> {
+    let text = crate::logs::recent();
+    if text.is_empty() {
+        return c.say("Belum ada log").await;
+    }
+    c.app.log_file("ferrobot.log", text.as_bytes()).await?;
+    c.say("📜 Log dikirim ke chat log").await
 }
 
 async fn restart(c: &Ctx) -> Result<()> {

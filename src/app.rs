@@ -1,9 +1,9 @@
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, anyhow};
-use grammers_client::Client;
+use anyhow::{Context, Result, anyhow};
+use grammers_client::{Client, InvocationError, tl};
 use grammers_client::media::Media;
 use grammers_client::message::{InputMessage, Message};
 use grammers_client::parsers::parse_html_message;
@@ -12,11 +12,14 @@ use grammers_session::Session;
 use grammers_session::types::{PeerId, PeerKind, PeerRef};
 use tokio::sync::mpsc;
 
+use crate::assistant::Assistant;
 use crate::config::Config;
 use crate::plugin::Registry;
 use crate::script::Scripts;
 use crate::session::FileSession;
 use crate::store::Store;
+use crate::tasks::Tasks;
+use crate::ui::View;
 
 /// Invisible WORD JOINER put in front of everything the bot sends by itself.
 ///
@@ -27,6 +30,9 @@ pub const MARK: char = '\u{2060}';
 /// How long details of a sender (name, contact, bot...) are reused.
 const USER_TTL: Duration = Duration::from_secs(300);
 
+/// Store namespace of the log chat.
+pub const LOG: &str = "log";
+
 pub enum Control {
     Restart,
     Shutdown,
@@ -35,6 +41,9 @@ pub enum Control {
 pub struct Me {
     pub id: PeerId,
     pub name: String,
+    /// Saved Messages. Always this, never `PeerId::self_user()`: that placeholder has a
+    /// different ID, so grammers would not find messages and details fetched with it.
+    pub peer: PeerRef,
 }
 
 pub struct App {
@@ -47,10 +56,49 @@ pub struct App {
     pub registry: Registry,
     pub scripts: Scripts,
     pub control: mpsc::Sender<Control>,
-    pub users: Mutex<HashMap<PeerId, (User, Instant)>>,
+    users: Mutex<HashMap<PeerId, (User, Instant)>>,
+    pub tasks: Tasks,
+    pub assistant: OnceLock<Arc<Assistant>>,
+    /// Creating the log chat must happen once only.
+    log_turn: tokio::sync::Mutex<()>,
+    /// Last command text run for a message, see `dispatch::edited`.
+    pub ran: Mutex<HashMap<(PeerId, i32), String>>,
+    /// Messages recently sent by `send`.
+    sent: Mutex<VecDeque<(PeerId, i32)>>,
 }
 
 impl App {
+    pub fn new(
+        client: Client,
+        session: Arc<FileSession>,
+        config: Config,
+        me: Me,
+        control: mpsc::Sender<Control>,
+    ) -> Result<Self> {
+        let store = Arc::new(Store::open(config.store_file())?);
+        Ok(Self {
+            client,
+            session,
+            scripts: Scripts::new(config.scripts_dir(), store.clone()),
+            store,
+            config,
+            me,
+            started: Instant::now(),
+            registry: Registry::new(crate::plugins::all()),
+            control,
+            users: Mutex::default(),
+            tasks: Tasks::default(),
+            ran: Mutex::default(),
+            sent: Mutex::default(),
+            assistant: OnceLock::new(),
+            log_turn: Default::default(),
+        })
+    }
+
+    pub fn is_reserved(&self, command: &str) -> bool {
+        self.registry.find(command).is_some()
+    }
+
     /// Whether the logged-in account wrote this message. Telegram does not set the outgoing flag
     /// in Saved Messages, hence the second check.
     pub fn is_mine(&self, m: &Message) -> bool {
@@ -116,10 +164,96 @@ impl App {
         Ok(found.into_iter().next().flatten())
     }
 
-    /// Leaves a note for the owner in Saved Messages.
+    /// The chat for summaries, notices, backups and copies of media. Created on first use: a
+    /// private channel with only the owner in it. `.logchat` picks another one.
+    pub async fn log_chat(&self) -> Result<PeerRef> {
+        let _turn = self.log_turn.lock().await;
+        if let Some(p) = self.store.get(LOG, "chat") {
+            return Ok(p);
+        }
+        let made = self
+            .client
+            .invoke(&tl::functions::channels::CreateChannel {
+                broadcast: true,
+                megagroup: false,
+                for_import: false,
+                forum: false,
+                title: "Ferrobot Log".into(),
+                about: "Catatan otomatis dan penyimpanan media Ferrobot. Jangan dihapus.".into(),
+                geo_point: None,
+                address: None,
+                ttl_period: None,
+            })
+            .await
+            .context("tidak bisa membuat channel log")?;
+        let chat = match made {
+            tl::enums::Updates::Updates(u) => u.chats.into_iter().next(),
+            _ => None,
+        };
+        let chat = Peer::from_raw(&self.client, chat.context("channel log tidak ditemukan")?);
+        let peer = chat.to_ref().await.map_err(|e| anyhow!("{e}"))?;
+        let peer = peer.context("channel log tidak bisa diakses")?;
+        self.store.set(LOG, "chat", &peer)?;
+        tracing::info!("channel \"Ferrobot Log\" dibuat");
+        Ok(peer)
+    }
+
+    pub fn is_log_chat(&self, id: PeerId) -> bool {
+        self.store.get::<PeerRef>(LOG, "chat").is_some_and(|p| p.id == id)
+    }
+
+    /// Runs `f` with the log chat, and once more with a new one if the chat no longer exists.
+    async fn with_log_chat<T, F>(&self, f: impl Fn(PeerRef) -> F) -> Result<T>
+    where
+        F: Future<Output = Result<T>>,
+    {
+        let gone = |e: &anyhow::Error| {
+            matches!(e.downcast_ref::<InvocationError>(),
+                Some(e) if e.is("CHANNEL_PRIVATE") || e.is("CHANNEL_INVALID"))
+        };
+        match f(self.log_chat().await?).await {
+            Err(e) if gone(&e) => {
+                tracing::warn!("chat log sudah tidak ada, membuat yang baru");
+                self.store.remove(LOG, "chat")?;
+                f(self.log_chat().await?).await
+            }
+            other => other,
+        }
+    }
+
+    /// Leaves a note for the owner in the log chat.
     pub async fn log(&self, html: &str) -> Result<()> {
-        self.send(PeerId::self_user().to_ambient_ref(), None, html, None).await?;
-        Ok(())
+        self.with_log_chat(|to| async move { self.send(to, None, html, None).await.map(drop) }).await
+    }
+
+    pub async fn log_file(&self, name: &str, bytes: &[u8]) -> Result<()> {
+        self.with_log_chat(|to| async move {
+            let up = self
+                .client
+                .upload_stream(&mut std::io::Cursor::new(bytes), bytes.len(), name.into())
+                .await?;
+            self.client.send_message(to, InputMessage::new().text("").file(up)).await?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Keeps a copy of a message and returns where it is.
+    pub async fn keep(&self, m: &Message) -> Result<(PeerRef, i32)> {
+        self.with_log_chat(|to| async move { Ok((to, m.forward_to(to).await?.id())) }).await
+    }
+
+    /// Shows a view in a chat, with real buttons if there is a helper bot and the chat allows it.
+    pub async fn present(&self, chat: PeerRef, reply_to: Option<i32>, view: &View) -> Result<()> {
+        if !view.keys.is_empty()
+            && let Some(bot) = self.assistant.get()
+        {
+            match bot.show(self, chat, reply_to, view).await {
+                Ok(()) => return Ok(()),
+                Err(e) => tracing::warn!("tombol tidak bisa ditampilkan di sini: {e:#}"),
+            }
+        }
+        self.send(chat, reply_to, &view.as_text(), None).await.map(drop)
     }
 
     pub async fn known_peer(&self, id: PeerId) -> Result<PeerRef> {
@@ -144,7 +278,25 @@ impl App {
         if let Some(m) = media {
             out = out.copy_media(m);
         }
-        Ok(self.client.send_message(chat, out).await?)
+        let sent = self.client.send_message(chat, out).await?;
+        let mut recent = self.sent.lock().unwrap_or_else(|e| e.into_inner());
+        if recent.len() == 200 {
+            recent.pop_front();
+        }
+        recent.push_back((chat.id, sent.id()));
+        Ok(sent)
+    }
+
+    /// Whether the bot sent this message by itself. Only needed for media without a caption,
+    /// where there is no text to carry [`MARK`]. The update about a message can arrive before
+    /// the answer to the request that sent it, hence the wait.
+    pub async fn sent_by_bot(&self, m: &Message) -> bool {
+        if !m.text().trim_matches(MARK).is_empty() {
+            return m.text().starts_with(MARK);
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let recent = self.sent.lock().unwrap_or_else(|e| e.into_inner());
+        recent.contains(&(m.peer_id(), m.id()))
     }
 }
 

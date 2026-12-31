@@ -147,6 +147,17 @@ impl Scripts {
         Ok(())
     }
 
+    /// Name and source code of every loaded script.
+    pub fn sources(&self) -> Result<BTreeMap<String, String>> {
+        self.list()
+            .into_iter()
+            .map(|(n, _)| {
+                let src = read(&self.dir.join(format!("{n}.rhai")))?;
+                Ok((n, src))
+            })
+            .collect()
+    }
+
     pub fn has(&self, name: &str) -> bool {
         self.loaded.read().unwrap_or_else(|e| e.into_inner()).contains_key(name)
     }

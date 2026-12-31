@@ -7,6 +7,9 @@ data_dir = "data"
 
 # proxy = "socks5://127.0.0.1:2080"
 
+# Bot helper untuk tombol (opsional). Buat di @BotFather, lalu aktifkan /setinline untuk bot itu.
+# bot_token = "123456:ABC..."
+
 # Enables .sh. Anyone who gets into your Telegram account could then run commands on this machine.
 enable_shell = false
 shell_timeout_secs = 60

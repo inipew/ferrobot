@@ -9,7 +9,8 @@ use grammers_client::{InvocationError, tl};
 use grammers_session::types::{PeerId, PeerKind, PeerRef};
 use tokio::sync::Mutex;
 
-use crate::app::App;
+use crate::app::{App, guard};
+use crate::ui::View;
 use crate::util::{MAX_MESSAGE, esc, utf16_len};
 
 /// Everything a command handler needs.
@@ -118,7 +119,9 @@ impl Ctx {
     }
 
     async fn say_short(&self, html: &str) -> Result<()> {
-        let body = InputMessage::new().html(html).link_preview(false);
+        // Guarded because edited messages are read as commands too.
+        let body =
+            InputMessage::new().html(guard(html, self.app.config.prefix)).link_preview(false);
         let edited = if self.mine {
             self.msg.edit(body).await
         } else {
@@ -139,6 +142,22 @@ impl Ctx {
             Err(InvocationError::Rpc(e)) if e.is("MESSAGE_NOT_MODIFIED") => Ok(()),
             other => Ok(other?),
         }
+    }
+
+    /// Shows a view. With buttons it becomes a new message, which replaces the command; where they
+    /// are not possible, or for a sudo user (who could not press them), it is shown as text.
+    pub async fn show(&self, view: impl Into<View>) -> Result<()> {
+        let view = view.into();
+        if self.mine
+            && !view.keys.is_empty()
+            && let Some(bot) = self.app.assistant.get()
+        {
+            match bot.show(&self.app, self.chat().await?, self.anchor(), &view).await {
+                Ok(()) => return self.delete_command().await,
+                Err(e) => tracing::warn!("tombol tidak bisa ditampilkan di sini: {e:#}"),
+            }
+        }
+        self.say(view.as_text()).await
     }
 
     pub async fn send_text_file(&self, name: &str, text: &str) -> Result<()> {

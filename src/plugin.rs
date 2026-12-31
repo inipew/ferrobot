@@ -8,6 +8,7 @@ use grammers_client::message::Message;
 
 use crate::app::App;
 use crate::ctx::Ctx;
+use crate::ui::{CLOSE, View};
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -25,6 +26,40 @@ pub struct Command {
     pub help: &'static str,
     pub access: Access,
     pub run: for<'a> fn(&'a Ctx) -> BoxFuture<'a, Result<()>>,
+}
+
+/// What pressing a button leads to.
+pub enum Answer {
+    /// Replaces the message.
+    View(View),
+    /// A short notice at the top of the screen.
+    Toast(String),
+}
+
+/// A pressed button. Only the owner's presses get this far.
+pub struct Press {
+    pub app: Arc<App>,
+    pub arg: String,
+}
+
+impl Press {
+    /// Splits the `arg/<page>` of a pager.
+    pub fn page(&self) -> (&str, usize) {
+        match self.arg.rsplit_once('/') {
+            Some((a, n)) => n.parse().map_or((&self.arg, 0), |n| (a, n)),
+            None => (&self.arg, 0),
+        }
+    }
+}
+
+pub type ActionFn = for<'a> fn(&'a Press) -> BoxFuture<'a, Result<Answer>>;
+
+/// `action!("route", handler)` for buttons made with `Button::call(_, "route", _)`
+#[macro_export]
+macro_rules! action {
+    ($route:literal, $handler:path) => {
+        ($route, |press| Box::pin($handler(press)))
+    };
 }
 
 /// `cmd!(Owner, ["name", "alias"], "<arguments>", "help text", handler)`
@@ -59,6 +94,10 @@ pub struct Event<'a> {
 pub trait Plugin: Send + Sync {
     fn name(&self) -> &'static str;
     fn commands(&self) -> Vec<Command>;
+    /// Routes of the plugin's buttons, see [`action!`].
+    fn actions(&self) -> Vec<(&'static str, ActionFn)> {
+        vec![]
+    }
     /// Called for every message that is not a command, in registration order.
     async fn on_message(&self, _ev: &Event<'_>) -> Result<Flow> {
         Ok(Flow::Continue)
@@ -68,6 +107,7 @@ pub trait Plugin: Send + Sync {
 pub struct Registry {
     pub plugins: Vec<(Box<dyn Plugin>, Vec<Command>)>,
     index: HashMap<&'static str, (usize, usize)>,
+    actions: HashMap<&'static str, ActionFn>,
 }
 
 impl Registry {
@@ -88,12 +128,53 @@ impl Registry {
                 }
             }
         }
-        Self { plugins, index }
+        let mut actions = HashMap::new();
+        for (name, run) in plugins.iter().flat_map(|(p, _)| p.actions()) {
+            assert!(name != CLOSE && actions.insert(name, run).is_none(), "duplicate route {name}");
+        }
+        Self { plugins, index, actions }
     }
 
     pub fn find(&self, name: &str) -> Option<&Command> {
         self.index.get(name).map(|(p, c)| &self.plugins[*p].1[*c])
     }
+
+    pub fn action(&self, route: &str) -> Option<ActionFn> {
+        self.actions.get(route).copied()
+    }
+
+    /// The command name closest to a mistyped one.
+    pub fn similar(&self, name: &str) -> Option<&'static str> {
+        let limit = if name.chars().count() < 4 { 1 } else { 2 };
+        // The name breaks ties: a HashMap has no order of its own.
+        self.index
+            .keys()
+            .map(|n| (distance(name, n), *n))
+            .filter(|(d, _)| *d <= limit)
+            .min()
+            .map(|(_, n)| n)
+    }
+}
+
+/// Edit distance: how many letters to add, remove, change or swap.
+fn distance(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<_>, Vec<_>) = (a.chars().collect(), b.chars().collect());
+    let mut d = vec![vec![0; b.len() + 1]; a.len() + 1];
+    for i in 0..=a.len() {
+        for j in 0..=b.len() {
+            d[i][j] = if i == 0 || j == 0 {
+                i + j
+            } else {
+                let change = d[i - 1][j - 1] + usize::from(a[i - 1] != b[j - 1]);
+                let mut best = change.min(d[i - 1][j] + 1).min(d[i][j - 1] + 1);
+                if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                    best = best.min(d[i - 2][j - 2] + 1);
+                }
+                best
+            };
+        }
+    }
+    d[a.len()][b.len()]
 }
 
 /// Splits `.name args` into a lowercase name and the trimmed arguments.
@@ -122,9 +203,12 @@ mod tests {
     #[test]
     fn registry_has_no_duplicates_and_keeps_dangerous_commands_private() {
         let r = Registry::new(crate::plugins::all());
-        for n in ["sh", "eval", "sudo", "install", "dl", "ul", "restart", "shutdown", "approve", "block"] {
+        for n in ["sh", "eval", "sudo", "install", "dl", "ul", "restart", "shutdown", "approve", "block", "alias", "backup", "restore", "logs", "cancel", "ls", "zombies"] {
             assert_eq!(r.find(n).expect(n).access, Access::Owner, "{n}");
         }
         assert_eq!(r.find("ping").unwrap().access, Access::Sudo);
+        assert_eq!(r.similar("pnig"), Some("ping"));
+        assert_eq!(r.similar("unbn"), Some("unban"));
+        assert_eq!(r.similar("zzzzzz"), None);
     }
 }

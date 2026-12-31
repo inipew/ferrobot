@@ -14,7 +14,7 @@ use crate::cmd;
 use crate::ctx::Ctx;
 use crate::imaging::{self, Sticker};
 use crate::plugin::{Command, Plugin};
-use crate::util::esc;
+use crate::ui::{Text, link};
 
 const NS: &str = "stickers";
 const MAX_IMAGE: usize = 20 * 1024 * 1024;
@@ -46,6 +46,7 @@ impl Plugin for Stickers {
                 "Daftar pack kamu, ganti judul, atau mulai pack baru",
                 pack
             ),
+            cmd!(Owner, ["setemoji"], "<emoji>", "Ganti emoji sticker di pack kamu", set_emoji),
             cmd!(Owner, ["getsticker"], "", "Ubah sticker yang di-reply menjadi file", getsticker),
         ]
     }
@@ -169,7 +170,7 @@ async fn upload(c: &Ctx, s: Sticker, mime: &str, emoji: &str) -> Result<tl::enum
         video_timestamp: None,
         ttl_seconds: None,
     };
-    let me = PeerId::self_user().to_ambient_ref();
+    let me = c.app.me.peer;
     let done = client
         .upload_media(me, tl::enums::InputMedia::UploadedDocument(media))
         .await?;
@@ -335,6 +336,21 @@ async fn unkang(c: &Ctx) -> Result<()> {
     c.say("🗑 Sticker dikeluarkan dari pack").await
 }
 
+async fn set_emoji(c: &Ctx) -> Result<()> {
+    let emoji = emoji_in(&c.args).context("pakai: setemoji <emoji>")?;
+    let s = replied_sticker(c).await?;
+    c.app
+        .client
+        .invoke(&tl::functions::stickers::ChangeSticker {
+            sticker: s.document.to_raw_input_document(),
+            emoji: Some(emoji.into()),
+            mask_coords: None,
+            keywords: None,
+        })
+        .await?;
+    c.say(format!("✅ Emoji sticker menjadi {emoji}")).await
+}
+
 async fn pack(c: &Ctx) -> Result<()> {
     let mut cur = Current::load(&c.app);
     let (action, rest) = crate::ctx::split_first(&c.args);
@@ -366,20 +382,15 @@ async fn pack(c: &Ctx) -> Result<()> {
         }
         _ => bail!("pakai: pack, pack judul <teks>, atau pack baru"),
     }
-    let mut out = format!(
-        "<b>🎨 Pack kamu</b>\nSedang diisi: {}",
-        esc(&cur.full_title(&c.app.me.name))
-    );
-    for p in &cur.packs {
-        out += &format!("\n• <a href=\"https://t.me/addstickers/{p}\">{p}</a>");
-    }
-    if cur.packs.is_empty() {
-        out += &format!(
-            "\nBelum ada isinya. Reply ke sticker atau foto: <code>{}kang</code>",
-            c.app.config.prefix
-        );
-    }
-    c.say(out).await
+    let packs = cur.packs.iter().map(|p| link(p, &format!("https://t.me/addstickers/{p}")));
+    let text = Text::new()
+        .title("🎨 Pack kamu")
+        .field("Sedang diisi", cur.full_title(&c.app.me.name))
+        .items(packs)
+        .when(cur.packs.is_empty(), |t| {
+            t.hint(format!("Belum ada isinya. Reply ke sticker atau foto: {}kang", c.app.config.prefix))
+        });
+    c.show(text).await
 }
 
 async fn getsticker(c: &Ctx) -> Result<()> {

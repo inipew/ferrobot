@@ -1,17 +1,30 @@
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use grammers_client::InvocationError;
 use grammers_client::message::Message;
+use grammers_client::update::Update;
 use grammers_session::types::PeerId;
 use tracing::{debug, warn};
 
 use crate::app::{App, MARK};
-use crate::ctx::Ctx;
-use crate::plugin::{Access, Event, Flow, parse_command};
+use crate::ctx::{Ctx, split_first};
+use crate::plugin::{Access, BoxFuture, Event, Flow, parse_command};
 use crate::util::esc;
 
 pub const SUDO: &str = "sudo";
+pub const ALIAS: &str = "alias";
+/// Seconds after sending in which an edit can still start a command.
+const EDIT_WINDOW: i64 = 600;
+
+pub async fn on_update(app: Arc<App>, update: Update) {
+    match update {
+        Update::NewMessage(m) => handle(app, m.into_inner()).await,
+        Update::MessageEdited(m) => edited(app, m.into_inner()).await,
+        _ => {}
+    }
+}
 
 pub async fn handle(app: Arc<App>, msg: Message) {
     // Our own automated output, see `MARK`.
@@ -19,25 +32,8 @@ pub async fn handle(app: Arc<App>, msg: Message) {
         return;
     }
     let mine = app.is_mine(&msg);
-
-    if may_command(&msg)
-        && let Some((name, args)) = parse_command(msg.text(), app.config.prefix)
-    {
-        let args = args.to_string();
-        if let Some(cmd) = app.registry.find(&name) {
-            if allowed(mine, cmd.access, is_sudo(&app, msg.sender_id())) {
-                debug!(command = name, "running");
-                let ctx = Ctx::new(app.clone(), msg, mine, args);
-                let result = (cmd.run)(&ctx).await;
-                report(&ctx, &name, result).await;
-                return;
-            }
-        } else if mine && app.scripts.has(&name) {
-            let ctx = Ctx::new(app.clone(), msg, mine, args);
-            let result = crate::plugins::scripts::run_script(&ctx, &name).await;
-            report(&ctx, &name, result).await;
-            return;
-        }
+    if let Some(call) = find(&app, &msg, mine) {
+        return run(app, msg, mine, call).await;
     }
 
     let ev = Event { app: &app, msg: &msg, mine };
@@ -48,6 +44,87 @@ pub async fn handle(app: Arc<App>, msg: Message) {
             Err(e) => warn!(plugin = plugin.name(), "{e:#}"),
         }
     }
+}
+
+/// Lets the owner fix a mistyped command by editing it.
+///
+/// Telegram also reports an "edit" when a link preview loads or someone reacts. The text is then
+/// the same as before, and running it again could repeat something like a ban or a download.
+async fn edited(app: Arc<App>, msg: Message) {
+    let recent = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .is_ok_and(|now| now.as_secs() as i64 - msg.date().as_second() < EDIT_WINDOW);
+    if !recent || msg.edit_hide() || msg.text().starts_with(MARK) || !app.is_mine(&msg) {
+        return;
+    }
+    let same = {
+        let ran = app.ran.lock().unwrap_or_else(|e| e.into_inner());
+        ran.get(&(msg.peer_id(), msg.id())).is_some_and(|t| t == msg.text())
+    };
+    if !same && let Some(call) = find(&app, &msg, true) {
+        run(app, msg, true, call).await;
+    }
+}
+
+enum What {
+    Builtin(for<'a> fn(&'a Ctx) -> BoxFuture<'a, Result<()>>),
+    Script,
+}
+
+struct Call {
+    name: String,
+    args: String,
+    what: What,
+}
+
+/// The command in a message, if its author may use it.
+fn find(app: &App, msg: &Message, mine: bool) -> Option<Call> {
+    if !may_command(msg) {
+        return None;
+    }
+    let (mut name, args) = parse_command(msg.text(), app.config.prefix)?;
+    let mut args = args.to_string();
+    // Aliases are for the owner: a sudo user must not reach anything through them.
+    if mine && let Some(target) = app.store.get::<String>(ALIAS, &name) {
+        (name, args) = expand(&target, &args);
+    }
+    if let Some(cmd) = app.registry.find(&name) {
+        let ok = allowed(mine, cmd.access, is_sudo(app, msg.sender_id()));
+        return ok.then_some(Call { name, args, what: What::Builtin(cmd.run) });
+    }
+    (mine && app.scripts.has(&name)).then_some(Call { name, args, what: What::Script })
+}
+
+/// `b` = `ban 1d`, called as `.b spam` -> (`ban`, `1d spam`)
+fn expand(target: &str, args: &str) -> (String, String) {
+    let (name, preset) = split_first(target);
+    (name.to_lowercase(), format!("{preset} {args}").trim().to_string())
+}
+
+async fn run(app: Arc<App>, msg: Message, mine: bool, call: Call) {
+    debug!(command = call.name, "running");
+    {
+        let mut ran = app.ran.lock().unwrap_or_else(|e| e.into_inner());
+        if ran.len() > 500 {
+            ran.clear();
+        }
+        ran.insert((msg.peer_id(), msg.id()), msg.text().to_string());
+    }
+    let ticket = app.tasks.start(&call.name, &call.args, msg.peer_id(), msg.id());
+    let ctx = Ctx::new(app.clone(), msg, mine, call.args);
+    let work = async {
+        match call.what {
+            What::Builtin(f) => f(&ctx).await,
+            What::Script => crate::plugins::scripts::run_script(&ctx, &call.name).await,
+        }
+    };
+    // Dropping `work` is what stops it, so commands clean up after themselves in `Drop`.
+    let result = tokio::select! {
+        r = work => r,
+        _ = ticket.cancelled() => Err(anyhow!("dibatalkan")),
+    };
+    drop(ticket);
+    report(&ctx, &call.name, result).await;
 }
 
 /// Forwards and inline-bot results carry text the owner did not write, although Telegram marks
@@ -73,7 +150,7 @@ async fn report(ctx: &Ctx, name: &str, result: Result<()>) {
 }
 
 /// Turns the most common Telegram errors into something readable.
-fn explain(e: &anyhow::Error) -> String {
+pub fn explain(e: &anyhow::Error) -> String {
     if let Some(InvocationError::Rpc(rpc)) = e.downcast_ref::<InvocationError>() {
         let known = match rpc.name.as_str() {
             "CHAT_ADMIN_REQUIRED" | "RIGHT_FORBIDDEN" => "butuh hak admin untuk itu",
@@ -98,6 +175,12 @@ fn explain(e: &anyhow::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aliases() {
+        assert_eq!(expand("ban 1d", "spam"), ("ban".into(), "1d spam".into()));
+        assert_eq!(expand("Ping", ""), ("ping".into(), "".into()));
+    }
 
     #[test]
     fn access_rules() {

@@ -5,6 +5,7 @@ use super::content::Content;
 use crate::cmd;
 use crate::ctx::{Ctx, reply_id_of, split_first, topic_of};
 use crate::plugin::{Command, Event, Flow, Plugin};
+use crate::ui::{Text, code};
 use crate::util::esc;
 
 /// Notes are global: saved once, usable in every chat.
@@ -19,9 +20,15 @@ impl Plugin for Notes {
     }
     fn commands(&self) -> Vec<Command> {
         vec![
-            cmd!(Owner, ["save"], "<nama> [teks]", "Simpan teks atau pesan yang di-reply", save),
+            cmd!(
+                Owner,
+                ["save"],
+                "<nama> [teks]",
+                "Simpan teks atau pesan yang di-reply. Bisa memakai {name} {mention} {username} {id} {chat} {tanggal} {jam}, tombol [[Teks | https://...]], dan %%% di antara beberapa variasi",
+                save
+            ),
             cmd!(Owner, ["get"], "<nama>", "Kirim note; bisa juga dengan #nama", get),
-            cmd!(Owner, ["notes"], "", "Daftar note", list),
+            cmd!(Owner, ["notes"], "[cari]", "Daftar note", list),
             cmd!(Owner, ["clear"], "<nama>", "Hapus note", clear),
         ]
     }
@@ -35,7 +42,12 @@ impl Plugin for Notes {
             return Ok(Flow::Continue);
         };
         let anchor = reply_id_of(ev.msg).or_else(|| topic_of(ev.msg));
-        note.send(ev.app, ev.app.chat_of(ev.msg).await?, anchor).await?;
+        let replied = match reply_id_of(ev.msg) {
+            Some(_) => ev.msg.get_reply().await?,
+            None => None,
+        };
+        let about = replied.as_ref().unwrap_or(ev.msg);
+        note.send(ev.app, ev.app.chat_of(ev.msg).await?, anchor, about).await?;
         ev.msg.delete().await?;
         Ok(Flow::Stop)
     }
@@ -57,17 +69,19 @@ async fn get(c: &Ctx) -> Result<()> {
     let Some(note) = c.app.store.get::<Content>(NS, &name) else {
         bail!("tidak ada note bernama {name}");
     };
-    note.send(&c.app, c.chat().await?, c.anchor()).await?;
+    let replied = c.reply().await?;
+    note.send(&c.app, c.chat().await?, c.anchor(), replied.as_ref().unwrap_or(&c.msg)).await?;
     c.delete_command().await
 }
 
 async fn list(c: &Ctx) -> Result<()> {
-    let keys = c.app.store.keys(NS);
+    let find = c.args.to_lowercase();
+    let keys: Vec<_> = c.app.store.keys(NS).into_iter().filter(|k| k.contains(&find)).collect();
     if keys.is_empty() {
-        return c.say("Belum ada note").await;
+        return c.say("Tidak ada note").await;
     }
-    let l: Vec<_> = keys.iter().map(|k| format!("• <code>#{}</code>", esc(k))).collect();
-    c.say(format!("<b>Notes</b>\n{}", l.join("\n"))).await
+    let names = keys.iter().map(|k| code(format!("#{k}")));
+    c.show(Text::new().title("Notes").items(names)).await
 }
 
 async fn clear(c: &Ctx) -> Result<()> {

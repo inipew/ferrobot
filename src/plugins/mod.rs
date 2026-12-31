@@ -2,11 +2,13 @@ use crate::plugin::Plugin;
 
 mod admin;
 mod afk;
+mod backup;
 mod content;
-mod core;
+pub mod core;
 mod files;
 mod filters;
 mod misc;
+mod warns;
 mod notes;
 mod pmpermit;
 pub mod scripts;
@@ -22,6 +24,7 @@ pub fn all() -> Vec<Box<dyn Plugin>> {
         Box::new(afk::Afk::default()),
         Box::new(core::Core),
         Box::new(admin::Admin),
+        Box::new(warns::Warns),
         Box::new(notes::Notes),
         Box::new(filters::Filters::default()),
         Box::new(stickers::Stickers),
@@ -29,5 +32,6 @@ pub fn all() -> Vec<Box<dyn Plugin>> {
         Box::new(misc::Misc),
         Box::new(scripts::ScriptPlugin),
         Box::new(shell::Shell),
+        Box::new(backup::Backup),
     ]
 }

@@ -13,9 +13,10 @@ use tracing::info;
 
 use super::content::Content;
 use crate::app::App;
-use crate::cmd;
+use crate::ui::{Button, Keyboard, Text, View, raw};
+use crate::{action, cmd};
 use crate::ctx::{Ctx, mention, peer_name, split_first};
-use crate::plugin::{Command, Event, Flow, Plugin};
+use crate::plugin::{ActionFn, Answer, Command, Press, Event, Flow, Plugin};
 use crate::util::{esc, fmt_duration, parse_duration};
 
 const NS: &str = "afk";
@@ -118,7 +119,7 @@ fn add_missed(list: &mut Vec<Missed>, new: Missed) {
     }
 }
 
-/// Ends AFK and puts a summary in Saved Messages. Safe to call from several tasks: only the one
+/// Ends AFK and puts a summary in the log chat. Safe to call from several tasks: only the one
 /// that removes the state goes on.
 async fn finish(app: &App) -> Result<()> {
     let st: Option<State> = app.store.get(NS, "state");
@@ -171,15 +172,20 @@ impl Plugin for Afk {
         ]
     }
 
+    fn actions(&self) -> Vec<(&'static str, ActionFn)> {
+        vec![action!("afk", press)]
+    }
+
     async fn on_message(&self, ev: &Event<'_>) -> Result<Flow> {
         let app: &Arc<App> = ev.app;
         if !app.store.has(NS, "state") {
             return Ok(Flow::Continue);
         }
         if ev.mine {
-            // Saved Messages do not count: notes kept there are not a sign of being back, and
-            // the bot puts copies of media there itself.
-            if ev.msg.peer_id() != app.me.id {
+            // Saved Messages do not count: a note to self is not a sign of being back. Nor does
+            // the log chat, where the bot keeps copies of media.
+            let id = ev.msg.peer_id();
+            if id != app.me.id && !app.is_log_chat(id) && !app.sent_by_bot(ev.msg).await {
                 self.last.lock().unwrap_or_else(|e| e.into_inner()).clear();
                 finish(app).await?;
             }
@@ -259,18 +265,46 @@ async fn afkset(c: &Ctx) -> Result<()> {
         },
         _ => bail!("pakai: afkset pm on|off, afkset grup on|off, atau afkset jeda 10m"),
     }
-    let show = |k| if setting(&c.app, k) { "on" } else { "off" };
-    let mut out = format!(
-        "<b>Pengaturan AFK</b>\nPM: {}\nMention di grup: {}\nJeda per orang: {}",
-        show("pm"),
-        show("grup"),
-        fmt_duration(cooldown(&c.app))
-    );
-    match state(&c.app).await? {
-        Some(st) => write!(out, "\n\n{}", describe(&st))?,
-        None => out += "\n\nSekarang tidak AFK.",
+    c.show(panel(&c.app).await?).await
+}
+
+const PAUSES: [u64; 4] = [60, 300, 900, 3600];
+
+async fn panel(app: &App) -> Result<View> {
+    let (pm, group) = (setting(app, "pm"), setting(app, "grup"));
+    let pause = cooldown(app);
+    let mut text = Text::new()
+        .title("💤 Pengaturan AFK")
+        .switch("Jawab PM", pm)
+        .switch("Jawab mention di grup", group)
+        .field("Jeda per orang", fmt_duration(pause))
+        .blank();
+    text = match state(app).await? {
+        Some(st) => text.line(raw(describe(&st))),
+        None => text.line("Sekarang tidak AFK."),
+    };
+    let keys = Keyboard::new()
+        .row([Button::toggle("PM", pm, "afk", "pm"), Button::toggle("Grup", group, "afk", "grup")])
+        .grid(
+            4,
+            PAUSES.map(|s| {
+                let d = Duration::from_secs(s);
+                let mark = if d == pause { "• " } else { "" };
+                Button::call(format!("{mark}{}", fmt_duration(d)), "afk", format!("jeda {s}"))
+            }),
+        )
+        .close();
+    Ok(View::new(text).keys(keys))
+}
+
+async fn press(p: &Press) -> Result<Answer> {
+    let store = &p.app.store;
+    match split_first(&p.arg) {
+        (key @ ("pm" | "grup"), "") => store.set(SETTINGS, key, &!setting(&p.app, key))?,
+        ("jeda", v) => store.set(SETTINGS, "jeda", &v.parse::<u64>()?)?,
+        _ => bail!("tombol tidak dikenal"),
     }
-    c.say(out).await
+    Ok(Answer::View(panel(&p.app).await?))
 }
 
 #[cfg(test)]

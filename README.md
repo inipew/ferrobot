@@ -20,23 +20,52 @@ Kirim `.ping` di chat mana pun. `.help` menampilkan semua command, `.help ban` d
 `TG_API_ID`, `TG_API_HASH` dan `FERROBOT_PROXY` menimpa isi config. Log lebih detail:
 `RUST_LOG=debug`.
 
+## Bot asisten (untuk tombol)
+
+Telegram tidak mengizinkan akun user mengirim tombol, hanya bot. Supaya menu dan notes punya tombol:
+
+1. Buat bot di @BotFather, lalu `/setinline` untuk bot itu (teks placeholder bebas).
+2. Isi `bot_token` di `config.toml` (atau `FERROBOT_BOT_TOKEN`), lalu `.restart`.
+
+Tanpa bot, semua tetap jalan sebagai teks. Tombol hanya bereaksi ke akunmu.
+
 ## Command
 
 | Plugin | Command |
 | --- | --- |
-| core | `help` `ping` `alive` `sudo` `restart` `shutdown` |
-| admin | `ban` `unban` `kick` `mute` `unmute` `promote` `demote` `admins` `pin` `unpin` `del` `purge` `purgeme` |
+| core | `help` `ping` `alive` `sudo` `alias` `unalias` `tasks` `cancel` `logs` `logchat` `restart` `shutdown` |
+| admin | `ban` `dban` `unban` `kick` `mute` `unmute` `lock` `unlock` `zombies` `promote` `demote` `admins` `pin` `unpin` `del` `purge` `purgeme` |
+| warns | `warn` `unwarn` `warns` `resetwarn` `warnset` |
 | notes | `save` `get` `notes` `clear`, atau cukup kirim `#nama` |
-| filters | `filter` `filters` `stop` |
+| filters | `filter` `filters` `stop` `stopall` |
 | afk | `afk` `afkset` |
 | pmpermit | `pmpermit` `setpm` `approve` `disapprove` `approved` `block` `unblock` |
-| stickers | `kang` `unkang` `pack` `getsticker` |
-| files | `dl` `ul` |
-| misc | `id` `whois` `tr` `react` `fsave` |
+| stickers | `kang` `unkang` `setemoji` `pack` `getsticker` |
+| files | `dl` `ul` `ls` |
+| misc | `id` `whois` `chatinfo` `tr` `react` `fsave` |
 | scripts | `eval` `install` `uninstall` `reload` |
 | shell | `sh` (mati secara default) |
+| backup | `backup` `restore` |
 
 Target bisa lewat reply, `@username`, atau ID. Durasi: `30m`, `2h`, `7d`.
+
+- **Salah ketik?** Edit pesannya. Command dijalankan dari hasil edit (sampai 10 menit).
+- **Alias:** `.alias b ban 1d`, lalu `.b spam`
+- **Batalkan:** reply `.cancel` ke command yang masih jalan, atau lihat `.tasks`
+
+## Notes dan filter
+
+- Isian: `{name}` `{mention}` `{username}` `{id}` `{chat}` `{tanggal}` `{jam}`
+- Tombol: `[[Situs | https://contoh.com]]`. Yang sebaris menjadi satu baris tombol.
+- Beberapa variasi acak: pisahkan dengan `%%%`
+- `.filter hai, halo | Hai {name}` · `.filter =p | ...` hanya kalau pesannya persis `p`
+- `.filter judi, slot | {hapus}` menghapus pesannya
+
+## Chat log
+
+Ringkasan AFK, catatan blokir, backup, `.logs`, dan salinan media untuk notes disimpan di channel privat
+"Ferrobot Log", yang dibuat otomatis saat pertama dibutuhkan. Ganti dengan `.logchat sini`,
+`.logchat saved`, atau `.logchat baru`. Menghapus channel itu ikut menghapus media notes.
 
 ## AFK
 
@@ -44,7 +73,7 @@ Target bisa lewat reply, `@username`, atau ID. Durasi: `30m`, `2h`, `7d`.
   untuk melampirkannya.
 - Menjawab PM dan mention di grup, sekali per orang tiap 5 menit. Bot dan akun resmi dilewati.
 - Berhenti saat kamu menulis pesan biasa di chat mana pun selain Saved Messages. Command tidak
-  menghentikannya. Ringkasan siapa saja yang mencari kamu dikirim ke Saved Messages.
+  menghentikannya. Ringkasan siapa saja yang mencari kamu dikirim ke chat log.
 - `.afkset pm off`, `.afkset grup off`, `.afkset jeda 10m`
 
 ## PM permit
@@ -103,6 +132,37 @@ async fn halo(c: &Ctx) -> Result<()> {
     c.say(format!("Halo {}", esc(&c.args))).await
 }
 ```
+
+### Tampilan (`src/ui`)
+
+`Text` menyusun pesan dan meng-escape isinya, `Keyboard` menyusun tombol, `View` menggabungkan
+keduanya. `c.show(view)` memilih tombol sungguhan atau teks biasa sesuai keadaan.
+
+```rust
+fn lampu(app: &App) -> View {
+    let on = app.store.get("lampu", "on").unwrap_or(false);
+    let text = Text::new().title("💡 Lampu").field("Status", if on { "nyala" } else { "mati" });
+    let keys = Keyboard::new().row([Button::toggle("Lampu", on, "lampu", "ganti")]).close();
+    View::new(text).keys(keys)
+}
+
+// di impl Plugin:
+fn actions(&self) -> Vec<(&'static str, ActionFn)> {
+    vec![action!("lampu", tekan)]
+}
+
+async fn tekan(p: &Press) -> Result<Answer> {
+    let on: bool = p.app.store.get("lampu", "on").unwrap_or(false);
+    p.app.store.set("lampu", "on", &!on)?;
+    Ok(Answer::View(lampu(&p.app)))      // atau Answer::Toast("...".into())
+}
+```
+
+- `Text`: `title` `section` `line` `field` `field_opt` `item(s)` `numbered` `switch` `table` `bar` `pre`
+  `hint` `when`; potongan: `b` `i` `code` `link` `raw`
+- `Keyboard`: `row` `grid(kolom, ..)` `pager` `back` `close`
+- `View::paged` membagi teks panjang menjadi halaman dengan tombol ◀️ ▶️
+- Data satu tombol maksimal 64 byte
 
 Untuk bereaksi ke pesan biasa, tambahkan `on_message` (contoh: `afk.rs`). API MTProto mentah tersedia
 lewat `c.app.client.invoke(&tl::functions::…)`. Pesan yang dikirim bot atas inisiatif sendiri harus

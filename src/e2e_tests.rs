@@ -3,7 +3,7 @@
 use std::io::Cursor;
 
 use crate::app::MARK;
-use crate::testserver::{ME, Server, document, message, replying, sticker_attribute};
+use crate::testserver::{GROUP, LOG, ME, Server, document, in_group, message, replying, sticker_attribute};
 
 const BUDI: i64 = 200;
 const SARI: i64 = 300;
@@ -46,10 +46,10 @@ async fn afk_answers_private_messages() {
     // Notes to self do not end it, a real message does.
     s.full(message(6, ME, false, "catatan"));
     s.settle().await;
-    assert!(s.sent_to(ME).is_empty());
+    assert!(s.sent_to(LOG).is_empty());
     s.short(7, SARI, true, "ayo");
-    s.until("summary", |w| w.sent.iter().any(|(p, _)| *p == ME)).await;
-    let sum = s.sent_to(ME)[0].clone();
+    s.until("summary", |w| w.sent.iter().any(|(p, _)| *p == LOG)).await;
+    let sum = s.sent_to(LOG)[0].clone();
     assert!(sum.contains("Budi (2 pesan)") && sum.contains("Sari (1 pesan)"), "{sum}");
     s.short(8, BUDI, false, "halo?");
     s.settle().await;
@@ -67,7 +67,7 @@ async fn afk_can_be_limited_to_groups_and_expires() {
     tokio::time::sleep(std::time::Duration::from_millis(1700)).await;
     s.short(4, BUDI, false, "halo");
     s.until("summary after the time is up", |w| !w.sent.is_empty()).await;
-    assert!(s.sent_to(ME)[0].contains("Budi (1 pesan)"));
+    assert!(s.sent_to(LOG)[0].contains("Budi (1 pesan)"));
 }
 
 #[tokio::test]
@@ -90,11 +90,11 @@ async fn pmpermit_warns_then_blocks_strangers() {
     s.short(12, BUDI, false, "a");
     s.short(13, BUDI, false, "b");
     s.until("block", |w| w.blocked == [BUDI]).await;
-    s.until("log", |w| w.sent.iter().any(|(p, _)| *p == ME)).await;
+    s.until("log", |w| w.sent.iter().any(|(p, _)| *p == LOG)).await;
     s.settle().await;
     assert_eq!(s.world.lock().unwrap().blocked, [BUDI]);
     assert_eq!(s.sent_to(BUDI).len(), 3);
-    assert!(s.sent_to(ME)[0].contains("unblock 200"));
+    assert!(s.sent_to(LOG)[0].contains("unblock 200"));
 }
 
 #[tokio::test]
@@ -225,6 +225,312 @@ async fn kang_refuses_other_files() {
     let mut m = message(20, ME, false, "");
     m.media = Some(document(1, "application/pdf", 10, vec![]));
     s.full(m);
-    assert!(kang(&s, 21, ".kang", 20).await.starts_with("❌"));
+    assert!(kang(&s, 21, ".kang", 20).await.contains("❌"));
     assert!(s.world.lock().unwrap().packs.is_empty());
+}
+
+fn now() -> i32 {
+    std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() as i32
+}
+
+fn edits(s: &Server) -> usize {
+    s.world.lock().unwrap().edits.len()
+}
+
+#[tokio::test]
+async fn a_mistyped_command_runs_after_editing_it() {
+    let s = start().await;
+    let msg = |id, chat, out, text: &str| {
+        let mut m = message(id, chat, out, text);
+        m.date = now();
+        m
+    };
+    s.full(msg(1, BUDI, true, ".pnig"));
+    s.settle().await;
+    assert_eq!(edits(&s), 0);
+    s.edit(msg(1, BUDI, true, ".ping"));
+    s.until("ping", |w| w.edits.iter().any(|e| e.contains("Pong"))).await;
+
+    // The same text again is a link preview or a reaction, not a new wish.
+    let n = edits(&s);
+    s.edit(msg(1, BUDI, true, ".ping"));
+    // Somebody else's message, and an old one of ours.
+    s.edit(msg(2, BUDI, false, ".ping"));
+    s.edit(message(3, BUDI, true, ".ping"));
+    s.settle().await;
+    assert_eq!(edits(&s), n);
+}
+
+#[tokio::test]
+async fn results_are_marked_so_that_they_never_run() {
+    let s = start().await;
+    let t = command(&s, 1, ".eval \".shutdown\"").await;
+    assert!(t.starts_with(MARK), "{t}");
+}
+
+#[tokio::test]
+async fn aliases_and_suggestions() {
+    let s = start().await;
+    assert!(command(&s, 1, ".alias h help").await.contains(".h → .help"));
+    assert!(command(&s, 2, ".h ban").await.contains(".ban"));
+    assert!(command(&s, 3, ".alias ping help").await.contains("❌"));
+    assert!(command(&s, 4, ".help pnig").await.contains("Maksudmu ping?"));
+    assert!(command(&s, 5, ".help notes").await.contains("save"));
+    command(&s, 6, ".unalias h").await;
+    s.full(message(7, ME, false, ".h ban"));
+    s.settle().await;
+    assert_eq!(edits(&s), 6);
+}
+
+#[tokio::test]
+async fn running_commands_can_be_cancelled() {
+    let s = start().await;
+    s.full(message(1, ME, false, ".sh echo mulai; sleep 30"));
+    s.until("start", |w| !w.edits.is_empty()).await;
+    s.until_slow("live output", |w| w.edits.iter().any(|e| e.contains("mulai\n⏳"))).await;
+    s.full(message(2, ME, false, ".tasks"));
+    s.until("list", |w| w.edits.iter().any(|e| e.contains("sh echo mulai"))).await;
+    s.full(replying(message(3, ME, false, ".cancel"), 1));
+    s.until("cancelled", |w| w.edits.iter().any(|e| e.contains("❌ dibatalkan"))).await;
+    assert!(s.app.tasks.list().is_empty());
+}
+
+#[tokio::test]
+async fn backup_and_restore() {
+    let s = start().await;
+    command(&s, 1, ".save hai Halo").await;
+    command(&s, 2, ".backup").await;
+    let file = s.world.lock().unwrap().uploaded.clone();
+    assert!(String::from_utf8_lossy(&file).contains("Halo"));
+    command(&s, 3, ".clear hai").await;
+
+    s.world.lock().unwrap().file = file.clone();
+    let doc = || Some(document(1, "application/json", file.len(), vec![]));
+    // Someone else's file could make them a sudo user.
+    let mut m = message(4, BUDI, false, "");
+    m.media = doc();
+    s.full(m);
+    s.full(replying(message(5, BUDI, true, ".restore"), 4));
+    s.until("refusal", |w| w.edits.last().is_some_and(|e| e.contains("kiriman kamu sendiri"))).await;
+    assert!(!s.app.store.has("notes", "hai"));
+
+    let mut m = message(6, ME, false, "");
+    m.media = doc();
+    s.full(m);
+    s.full(replying(message(7, ME, false, ".restore"), 6));
+    s.until("restored", |w| w.edits.last().is_some_and(|e| e.contains("dipulihkan"))).await;
+    assert!(s.app.store.has("notes", "hai"));
+}
+
+#[tokio::test]
+async fn group_moderation() {
+    let s = start().await;
+    let last = |t: &'static str| move |w: &crate::testserver::World| {
+        w.edits.last().is_some_and(|e| e.contains(t)) || w.sent.last().is_some_and(|(_, e)| e.contains(t))
+    };
+    s.full(in_group(1, BUDI, "spam"));
+    s.full(in_group(2, ME, ".warnset limit 2"));
+    s.until("limit", last("Batas: 2")).await;
+    s.full(replying(in_group(3, ME, ".warn iklan"), 1));
+    s.until("first", last("(1/2)")).await;
+    assert!(s.world.lock().unwrap().banned.is_empty());
+
+    // A sudo user can warn, but not change the rules.
+    s.app.store.set("sudo", &SARI.to_string(), &"Sari").unwrap();
+    s.full(in_group(4, SARI, ".warnset limit 1"));
+    s.settle().await;
+    assert!(s.sent_to(GROUP).is_empty());
+    s.full(replying(in_group(5, SARI, ".warn lagi"), 1));
+    s.until("second", last("Batas tercapai, di-mute")).await;
+    {
+        let w = s.world.lock().unwrap();
+        assert_eq!(w.banned.len(), 1);
+        assert!(w.banned[0].0 == BUDI && w.banned[0].1.send_messages && !w.banned[0].1.view_messages);
+    }
+
+    s.full(replying(in_group(6, ME, ".dban 1d spam"), 1));
+    s.until("dban", |w| w.deleted == [1]).await;
+    s.until("ban", |w| w.banned.last().is_some_and(|b| b.1.view_messages && b.1.until_date > 0)).await;
+
+    s.full(in_group(7, ME, ".lock sticker"));
+    s.until("lock", last("🔒 sticker")).await;
+    let r = s.world.lock().unwrap().default_rights.clone().unwrap();
+    assert!(r.send_stickers && !r.send_messages);
+}
+
+#[tokio::test]
+async fn filters_delete_and_fill_in_names() {
+    let s = start().await;
+    s.full(in_group(1, ME, ".filter judi, slot | {hapus}"));
+    s.until("filter", |w| w.edits.len() == 1).await;
+    s.full(in_group(2, ME, ".filter =halo | Hai {name} di {chat}"));
+    s.until("filter", |w| w.edits.len() == 2).await;
+
+    s.full(in_group(3, BUDI, "main SLOT yuk"));
+    s.full(in_group(4, BUDI, "judi"));
+    s.until("both deleted", |w| w.deleted.len() == 2).await;
+    s.full(in_group(5, BUDI, "halo semua"));
+    s.full(in_group(6, BUDI, "Halo"));
+    s.until("answer", |w| !w.sent.is_empty()).await;
+    s.settle().await;
+    assert_eq!(s.sent_to(GROUP), [format!("{MARK}Hai Budi di Grup Uji")]);
+}
+
+#[tokio::test]
+async fn downloads_by_link_respect_protected_content() {
+    let s = start().await;
+    s.world.lock().unwrap().file = b"isi file".to_vec();
+    let mut m = in_group(10, BUDI, "");
+    m.media = Some(document(1, "text/plain", 8, vec![]));
+    s.full(m.clone());
+    m.id = 11;
+    m.noforwards = true;
+    s.full(m);
+    s.full(message(1, ME, false, ".dl https://t.me/c/7000/10 a.txt"));
+    s.until("download", |w| w.edits.last().is_some_and(|e| e.contains("✅"))).await;
+    let dir = s.app.config.downloads_dir();
+    assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"isi file");
+
+    s.full(message(2, ME, false, ".dl https://t.me/c/7000/11"));
+    s.until("refusal", |w| w.edits.last().is_some_and(|e| e.contains("melarang"))).await;
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+
+    let n = edits(&s);
+    s.full(message(3, ME, false, &format!(".ul {}", dir.join("a.txt").display())));
+    s.until("upload", |w| w.uploaded == b"isi file" && !w.sent.is_empty()).await;
+    assert!(edits(&s) > n);
+}
+
+#[tokio::test]
+async fn media_in_notes_filters_and_afk() {
+    let s = start().await;
+    let mut m = message(1, BUDI, false, "");
+    m.media = Some(document(77, "image/png", 5, vec![]));
+    s.full(m);
+    s.full(replying(message(2, BUDI, true, ".save foto"), 1));
+    s.until("saved", |w| w.edits.len() == 1).await;
+    s.short(3, BUDI, true, "#foto");
+    s.until("note", |w| w.sent.iter().any(|(p, t)| *p == BUDI && t.starts_with("[media]"))).await;
+
+    s.full(replying(message(4, BUDI, true, ".filter oke"), 1));
+    s.until("filter", |w| w.edits.len() == 2).await;
+    s.full(replying(message(5, BUDI, true, ".afk makan"), 1));
+    s.until("afk", |w| w.edits.len() == 3).await;
+    // Both the filter and AFK answer; neither answer counts as the owner being back.
+    s.short(6, BUDI, false, "oke");
+    s.until("answers", |w| w.sent.iter().filter(|(p, _)| *p == BUDI).count() == 3).await;
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    assert!(s.app.store.has("afk", "state"));
+    assert!(s.sent_to(BUDI).iter().all(|t| t.starts_with("[media]")));
+}
+
+#[tokio::test]
+async fn whois_without_arguments_shows_the_owner() {
+    let s = start().await;
+    // The fake server lacks getFullUser: reaching it means the account itself was found.
+    let t = command(&s, 1, ".whois").await;
+    assert!(t.contains("NOT_IN_TEST_SERVER"), "{t}");
+}
+
+#[tokio::test]
+async fn log_channel_is_created_once_and_replaced_when_deleted() {
+    let s = start().await;
+    command(&s, 1, ".afk").await;
+    assert_eq!(s.world.lock().unwrap().channels_made, 0);
+    // Two at the same moment.
+    let (a, b) = tokio::join!(s.app.log("a"), s.app.log("b"));
+    a.unwrap();
+    b.unwrap();
+    assert_eq!(s.world.lock().unwrap().channels_made, 1);
+    // The bot's own posts there do not end AFK.
+    s.settle().await;
+    assert!(s.app.store.has("afk", "state"));
+
+    s.world.lock().unwrap().log_gone = true;
+    s.app.log("c").await.unwrap();
+    assert_eq!(s.world.lock().unwrap().channels_made, 2);
+    assert_eq!(s.sent_to(LOG).len(), 3);
+    assert!(s.sent_to(ME).is_empty());
+
+    s.full(message(2, BUDI, true, ".logchat sini"));
+    s.until("refusal", |w| w.edits.last().is_some_and(|e| e.contains("data pribadimu"))).await;
+    assert!(command(&s, 3, ".logchat saved").await.contains("Saved Messages"));
+    s.app.log("d").await.unwrap();
+    assert_eq!(s.sent_to(ME).len(), 1);
+}
+
+#[tokio::test]
+async fn menus_work_with_the_helper_bot() {
+    let s = start().await.with_helper().await;
+    s.full(message(1, BUDI, true, ".help"));
+    s.until("menu", |w| !w.shown.is_empty() && w.deleted == [1]).await;
+    {
+        let w = s.world.lock().unwrap();
+        let (to, text, keys) = &w.shown[0];
+        assert!(*to == BUDI && text.starts_with(MARK) && text.contains("Ferrobot"));
+        assert!(keys.iter().flatten().any(|(l, d)| l == "admin" && d == "help:admin"));
+        assert!(w.edits.is_empty());
+    }
+    s.press(ME, "help:admin");
+    s.until("plugin page", |w| w.changed.len() == 1).await;
+    s.press(ME, "help:admin/1");
+    s.until("next page", |w| w.changed.len() == 2).await;
+    {
+        let w = s.world.lock().unwrap();
+        assert!(w.changed[0].0.contains(".ban") && w.changed[0].1[0].len() == 3, "{:?}", w.changed[0]);
+        assert_ne!(w.changed[0].0, w.changed[1].0);
+    }
+
+    // Other people can see the buttons but not use them, nor ask the bot for views.
+    s.press(BUDI, "pm:on");
+    s.until("refusal", |w| w.toasts.iter().any(|t| t.contains("pemilik"))).await;
+    assert!(!s.app.store.has("pmpermit", "on"));
+    s.press(ME, "nggak:ada");
+    s.until("unknown", |w| w.toasts.len() == 2).await;
+    s.press(ME, "x:");
+    s.until("closed", |w| w.changed.last().is_some_and(|c| c.0.contains("Ditutup") && c.1.is_empty())).await;
+}
+
+#[tokio::test]
+async fn panels_change_settings() {
+    let s = start().await.with_helper().await;
+    s.full(message(1, ME, false, ".pmpermit"));
+    s.until("panel", |w| w.shown.len() == 1).await;
+    s.press(ME, "pm:on");
+    s.until("on", |w| w.changed.len() == 1).await;
+    s.press(ME, "pm:limit 1");
+    s.until("limit", |w| w.changed.len() == 2).await;
+    let t = s.world.lock().unwrap().changed[1].0.clone();
+    assert!(t.contains("✅ PM permit aktif") && t.contains("Batas pesan: 6"), "{t}");
+    s.press(ME, "afk:jeda 60");
+    s.until("afk panel", |w| w.changed.last().is_some_and(|c| c.0.contains("Jeda per orang: 1m"))).await;
+}
+
+#[tokio::test]
+async fn notes_with_buttons() {
+    let text = ".save info Baca dulu\n[[Situs | https://a.b]] [[Grup | https://t.me/x]]";
+    // With the helper bot: real buttons.
+    let s = start().await.with_helper().await;
+    command(&s, 1, text).await;
+    s.short(2, BUDI, true, "#info");
+    s.until("buttons", |w| w.shown.len() == 1).await;
+    {
+        let w = s.world.lock().unwrap();
+        assert_eq!(w.shown[0].1, format!("{MARK}Baca dulu"));
+        assert_eq!(w.shown[0].2[0][1], ("Grup".into(), "https://t.me/x".into()));
+    }
+    // Without it: links.
+    let s = start().await;
+    command(&s, 1, text).await;
+    s.short(2, BUDI, true, "#info");
+    s.until("links", |w| !w.sent.is_empty()).await;
+    assert_eq!(s.sent_to(BUDI)[0], format!("{MARK}Baca dulu\n\n🔗 Situs  🔗 Grup"));
+}
+
+#[tokio::test]
+async fn strangers_get_nothing_from_the_helper_bot() {
+    let s = start().await.with_helper().await;
+    s.inline_query(BUDI, "0123456789abcdef");
+    s.settle().await;
+    assert!(s.world.lock().unwrap().shown.is_empty());
 }

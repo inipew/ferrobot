@@ -14,6 +14,32 @@ pub fn esc(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+/// Replaces `{key}` markers in one pass, so that a value is never itself expanded.
+/// Unknown markers stay as they are.
+pub fn fill(template: &str, values: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(i) = rest.find('{') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let hit = values.iter().find_map(|(k, v)| {
+            let after = rest[1..].strip_prefix(k)?.strip_prefix('}')?;
+            Some((v, after))
+        });
+        match hit {
+            Some((v, after)) => {
+                out.push_str(v);
+                rest = after;
+            }
+            None => {
+                out.push('{');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out + rest
+}
+
 pub fn utf16_len(s: &str) -> usize {
     s.encode_utf16().count()
 }
@@ -107,6 +133,12 @@ mod tests {
         assert_eq!(safe_file_name(".."), "file");
         assert_eq!(safe_file_name(".bashrc"), "bashrc");
         assert_eq!(safe_file_name("a/"), "file");
+    }
+
+    #[test]
+    fn templates() {
+        let v = [("name", "{count}"), ("count", "3")];
+        assert_eq!(fill("{name} {count} {x} {", &v), "{count} 3 {x} {");
     }
 
     #[test]
