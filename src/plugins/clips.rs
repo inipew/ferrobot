@@ -101,7 +101,7 @@ fn read_probe(v: &Value) -> Probe {
 
 fn missing(tool: &str, e: std::io::Error) -> anyhow::Error {
     match e.kind() {
-        std::io::ErrorKind::NotFound => anyhow!("{tool} belum terpasang di mesin bot"),
+        std::io::ErrorKind::NotFound => anyhow!("{tool} belum terpasang di mesin bot, coba deps pasang"),
         _ => e.into(),
     }
 }

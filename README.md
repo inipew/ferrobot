@@ -91,6 +91,7 @@ Setiap orang dibatasi 20 pesan per menit. Mengganti `bot_token` ke bot lain bera
 | shell | `sh` (mati secara default) |
 | status | `status` |
 | update | `update` |
+| deps | `deps` |
 | backup | `backup` `restore` |
 
 Target bisa lewat reply, `@username`, atau ID. Durasi: `30m`, `2h`, `7d`.
@@ -167,6 +168,24 @@ Ringkasan AFK, catatan blokir, backup, `.logs`, dan salinan media untuk notes di
   utama. Untuk fork, isi `update_repo` di config.
 - Siapa pun yang bisa push ke repo itu bisa menjalankan program di mesin bot. Jaga akun GitHub-nya
   dengan 2FA.
+
+### Program pendukung
+
+ffmpeg, yt-dlp, Deno, tesseract, Poppler dan espeak-ng dipasang sendiri: satu menit setelah bot menyala,
+lalu dicek sekali sehari. Hasilnya ditulis di chat log. `.deps` menampilkan keadaannya, `.deps pasang`
+memasang sekarang juga, dan `.deps auto off` mematikan pemasangan otomatis.
+
+| Bot berjalan di | Yang dipasang sendiri |
+| --- | --- |
+| Linux sebagai root, atau dengan sudo tanpa password | semuanya, lewat apt, dnf, pacman atau apk |
+| Linux sebagai user biasa | yt-dlp, Deno dan ffmpeg, ke `data/bin`. Sisanya: `.deps` menuliskan perintahnya |
+| Termux | semuanya, lewat `pkg` |
+| Termux sebagai root | tidak ada, karena `pkg` menolak root |
+
+- yt-dlp dan Deno diambil dari rilis GitHub resminya, ffmpeg dari build proyek yt-dlp. Checksum-nya dicek,
+  dan programnya dicoba dulu sebelum dipakai. yt-dlp di `data/bin` diperbarui kalau umurnya lewat 14 hari.
+- Service di `deploy/` berjalan sebagai user biasa. Untuk sisanya, jalankan sekali:
+  `sudo apt install tesseract-ocr tesseract-ocr-ind poppler-utils espeak-ng`
 
 ### Status dan backup otomatis
 
@@ -256,12 +275,9 @@ Font bawaan di `assets/` (Open Sans, Noto Emoji) berlisensi OFL.
 
 ### yt-dlp
 
-`.yt <link atau judul>`, `.yt 480 …`, `.song …`, `.yts <judul>`. Yang dibutuhkan di mesin bot:
-
-```sh
-pip install -U "yt-dlp[default]"   # perbarui rutin, YouTube sering berubah
-# ffmpeg, dan Deno 2.3+ atau Node 22+ untuk YouTube
-```
+`.yt <link atau judul>`, `.yt 480 …`, `.song …`, `.yts <judul>`. Yang dibutuhkan:
+yt-dlp, ffmpeg, dan Deno 2.3+ atau Node 22+ untuk YouTube. Semuanya dipasang sendiri, lihat
+"Program pendukung".
 
 **Cookies**, kalau situsnya minta login:
 

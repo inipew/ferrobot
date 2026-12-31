@@ -75,7 +75,7 @@ async fn run(dir: &Path, program: &str, args: &[&str]) -> Result<String> {
         .output();
     let out = tokio::time::timeout(MAX_RUN, run).await.with_context(|| format!("{program} terlalu lama"))?;
     let out = out.map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => anyhow!("{program} belum terpasang di mesin bot, pasang poppler-utils"),
+        std::io::ErrorKind::NotFound => anyhow!("{program} belum terpasang di mesin bot, coba deps pasang"),
         _ => e.into(),
     })?;
     if !out.status.success() {

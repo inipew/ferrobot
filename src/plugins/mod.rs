@@ -10,8 +10,9 @@ mod clips;
 mod botpm;
 pub mod content;
 pub mod core;
+pub mod deps;
 mod feeds;
-mod files;
+pub mod files;
 mod filters;
 mod globals;
 mod greetings;
@@ -82,6 +83,7 @@ pub fn all() -> Vec<Box<dyn Plugin>> {
         Box::new(shell::Shell),
         Box::new(status::Status),
         Box::new(update::Updates::default()),
+        Box::new(deps::Deps::default()),
         Box::new(backup::Backup::default()),
     ]
 }

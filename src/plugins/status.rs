@@ -16,7 +16,7 @@ use crate::util::{fmt_bytes, fmt_duration};
 use crate::{action, cmd};
 
 /// yt-dlp older than this often no longer works with YouTube.
-const YTDLP_DAYS: i64 = 60;
+pub const YTDLP_DAYS: i64 = 60;
 const LOW_DISK: u64 = 500 * 1024 * 1024;
 
 /// Whether everything the bot relies on is there and works.
@@ -55,7 +55,7 @@ pub fn load() -> Option<String> {
 /// Free for us, and total, on the disk that holds `path`.
 #[cfg(unix)]
 #[allow(clippy::unnecessary_cast)] // The types differ between systems.
-fn disk(path: &Path) -> Option<(u64, u64)> {
+pub fn disk(path: &Path) -> Option<(u64, u64)> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
     let mut s = std::mem::MaybeUninit::<libc::statvfs>::uninit();
@@ -71,7 +71,7 @@ fn disk(path: &Path) -> Option<(u64, u64)> {
 }
 
 #[cfg(not(unix))]
-fn disk(_: &Path) -> Option<(u64, u64)> {
+pub fn disk(_: &Path) -> Option<(u64, u64)> {
     None
 }
 
@@ -88,7 +88,7 @@ fn size_of(dir: &Path) -> u64 {
 }
 
 /// The first thing that looks like `1.2` or `2026.12.12` in the first line.
-fn version(output: &str) -> Option<&str> {
+pub fn version(output: &str) -> Option<&str> {
     output.lines().next()?.split(|c: char| c.is_whitespace() || c == '-').find_map(|w| {
         let w = w.trim_start_matches(['v', 'n']);
         let ok = w.starts_with(|c: char| c.is_ascii_digit()) && w.contains('.');
@@ -97,12 +97,12 @@ fn version(output: &str) -> Option<&str> {
 }
 
 /// `(major, minor)`
-fn numbers(v: &str) -> (u32, u32) {
+pub fn numbers(v: &str) -> (u32, u32) {
     let mut p = v.split('.').map(|x| x.parse().unwrap_or(0));
     (p.next().unwrap_or(0), p.next().unwrap_or(0))
 }
 
-enum Tool {
+pub enum Tool {
     Missing,
     /// Installed, but it does not run.
     Broken,
@@ -110,7 +110,7 @@ enum Tool {
     Works(String),
 }
 
-async fn run(program: &Path, arg: &str) -> Tool {
+pub async fn run(program: &Path, arg: &str) -> Tool {
     let out = Process::new(program).arg(arg).stdin(Stdio::null()).kill_on_drop(true).output();
     match tokio::time::timeout(Duration::from_secs(15), out).await {
         Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => Tool::Missing,
@@ -122,7 +122,7 @@ async fn run(program: &Path, arg: &str) -> Tool {
 }
 
 /// Days since the release that a yt-dlp version names.
-fn age(v: &str, now: &jiff::Zoned) -> Option<i64> {
+pub fn age(v: &str, now: &jiff::Zoned) -> Option<i64> {
     let p: Vec<i16> = v.split('.').take(3).map(|x| x.parse().ok()).collect::<Option<_>>()?;
     let [y, m, d] = p[..] else { return None };
     let day = jiff::civil::Date::new(y, m.try_into().ok()?, d.try_into().ok()?).ok()?;
@@ -175,7 +175,7 @@ fn simple(r: Report, label: &str, tool: &Tool, need: &str) -> Report {
     match tool {
         Tool::Works(o) => r.row(Good, label, version(o).unwrap_or("terpasang"), ""),
         Tool::Missing => r.row(Off, label, format!("belum terpasang ({need})"), ""),
-        Tool::Broken => r.row(Bad, label, "tidak bisa dijalankan", &format!("Pasang ulang {label}")),
+        Tool::Broken => r.row(Bad, label, "tidak bisa dijalankan", &format!("Pasang ulang {label}: deps pasang")),
     }
 }
 
@@ -262,7 +262,7 @@ async fn report(app: &App) -> Result<View> {
                     Bad,
                     "yt-dlp",
                     format!("{v}, umur {d} hari"),
-                    "Perbarui yt-dlp: pip install -U \"yt-dlp[default]\"",
+                    "Perbarui yt-dlp dengan deps pasang",
                 ),
                 _ => r.row(Good, "yt-dlp", v, ""),
             }
@@ -275,7 +275,7 @@ async fn report(app: &App) -> Result<View> {
             _ => None,
         };
         let engines = [found(&deno, "Deno", (2, 3)), found(&node, "Node", (22, 0))];
-        let todo = "Pasang Deno 2.3+ atau Node 22+ supaya yt-dlp bisa memakai YouTube";
+        let todo = "YouTube butuh Deno 2.3+ atau Node 22+: deps pasang";
         let best = engines.iter().flatten().max_by_key(|x| x.1);
         r = match best {
             Some((v, true)) => r.row(Good, "JavaScript", v, ""),
@@ -302,7 +302,7 @@ async fn report(app: &App) -> Result<View> {
                     Bad,
                     "tesseract",
                     format!("{v}, tanpa bahasa Indonesia"),
-                    "Pasang data bahasa tesseract: tesseract-ocr-ind",
+                    "Pasang bahasa Indonesia untuk tesseract: deps pasang",
                 ),
             }
         }

@@ -181,7 +181,7 @@ fn explain(e: ZipError) -> anyhow::Error {
 ///
 /// The archive comes from a stranger: names may point outside, links may lead there, and the
 /// sizes it states may be lies, so what counts is what really comes out.
-fn extract<R: Read + Seek>(
+pub fn extract<R: Read + Seek>(
     input: R,
     dir: &Path,
     password: Option<&str>,

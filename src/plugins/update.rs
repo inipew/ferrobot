@@ -1,16 +1,14 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
-use serde_json::Value;
-use sha2::{Digest, Sha256};
 use tracing::warn;
 
-use super::files::{PROGRESS_EVERY, Part, progress};
+use super::files::Part;
 use crate::app::{App, Control};
 use crate::ctx::Ctx;
+use crate::github::{Asset, Release, download, executable};
 use crate::plugin::{ActionFn, Answer, Command, Plugin, Press};
 use crate::ui::{Button, Keyboard, Text, View, link, raw};
 use crate::update::{self, VERSION, parse};
@@ -64,61 +62,36 @@ impl Plugin for Updates {
 }
 
 #[derive(Debug)]
-struct Release {
+struct Found {
     version: String,
-    page: String,
-    notes: String,
-    url: String,
-    size: u64,
-    /// In hex.
-    sha256: String,
+    release: Release,
+    asset: Asset,
 }
 
-fn read_release(v: &Value, repo: &str, asset: &str) -> Result<Release> {
-    let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
-    let tag = text(&v["tag_name"]);
-    parse(&tag).with_context(|| format!("nama rilis \"{tag}\" bukan versi seperti v1.2.3"))?;
-    let files = v["assets"].as_array().map(Vec::as_slice).unwrap_or_default();
-    let file = files.iter().find(|a| a["name"] == asset);
-    let file = file.with_context(|| format!("rilis {tag} tidak punya {asset}"))?;
-    let url = text(&file["browser_download_url"]);
-    if !url.starts_with(&format!("https://github.com/{repo}/releases/download/")) {
-        bail!("alamat file di rilis {tag} tidak dikenal");
-    }
-    let sha256 = text(&file["digest"]).strip_prefix("sha256:").map(str::to_lowercase);
-    Ok(Release {
-        version: tag.trim_start_matches('v').into(),
-        page: text(&v["html_url"]),
-        notes: text(&v["body"]),
-        url,
-        size: file["size"].as_u64().unwrap_or(0),
-        sha256: sha256.context("rilis itu tidak punya checksum")?,
-    })
+fn read(release: Release, name: &str) -> Result<Found> {
+    let tag = &release.tag;
+    parse(tag).with_context(|| format!("nama rilis \"{tag}\" bukan versi seperti v1.2.3"))?;
+    let (version, asset) = (tag.trim_start_matches('v').into(), release.asset(name)?);
+    Ok(Found { version, release, asset })
 }
 
-async fn latest(app: &App) -> Result<Release> {
-    let asset = update::asset().context("tidak ada rilis untuk jenis mesin ini, build sendiri")?;
-    let repo = &app.config.update_repo;
-    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
-    let v = app.web.json(&url, &[]).await.map_err(|e| match e.to_string() {
-        s if s.contains(" 404") => anyhow::anyhow!("belum ada rilis di github.com/{repo}"),
-        _ => e.context("GitHub"),
-    })?;
-    read_release(&v, repo, asset)
+async fn latest(app: &App) -> Result<Found> {
+    let name = update::asset().context("tidak ada rilis untuk jenis mesin ini, build sendiri")?;
+    read(Release::get(app, &app.config.update_repo, None).await?, name)
 }
 
-fn describe(app: &App, r: &Release) -> View {
+fn describe(app: &App, r: &Found) -> View {
     let newer = parse(&r.version) > parse(VERSION);
     let failed = app.store.get::<String>(NS, "failed").is_some_and(|v| v == r.version);
     let mut text = Text::new()
         .title(if newer { "🆕 Ada versi baru" } else { "✅ Sudah versi terbaru" })
         .field("Terpasang", VERSION)
-        .field("Di GitHub", link(&r.version, &r.page));
+        .field("Di GitHub", link(&r.version, &r.release.page));
     if !newer {
         return View::new(text).keys(Keyboard::new().close());
     }
-    text = text.field("Ukuran", fmt_bytes(r.size));
-    let notes = crate::ui::from_markdown(&crate::ui::truncate(&r.notes, 1500));
+    text = text.field("Ukuran", fmt_bytes(r.asset.size));
+    let notes = crate::ui::from_markdown(&crate::ui::truncate(&r.release.notes, 1500));
     if !notes.is_empty() {
         text = text.blank().line(raw(notes));
     }
@@ -206,7 +179,7 @@ async fn press(p: &Press) -> Result<Answer> {
 }
 
 /// Downloads a version, checks it, and puts it in place. Shows progress in `c`.
-async fn install(app: &App, r: &Release, c: Option<&Ctx>) -> Result<()> {
+async fn install(app: &App, r: &Found, c: Option<&Ctx>) -> Result<()> {
     static BUSY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _busy = BUSY.try_lock().context("update lain sedang berjalan")?;
     let new = Part(update::new(&app.exe));
@@ -214,43 +187,12 @@ async fn install(app: &App, r: &Release, c: Option<&Ctx>) -> Result<()> {
     // Before the download, so that a folder without permission is noticed at once.
     std::fs::write(&new.0, "").with_context(|| format!("bot tidak boleh menulis di {folder}"))?;
 
-    let (start, mut shown) = (Instant::now(), Instant::now());
     let name = format!("Ferrobot {}", r.version);
     if let Some(c) = c {
         c.say(format!("⬇️ {name}")).await?;
     }
-    let answer = app.web.get(&r.url).await?;
-    let name = &name;
-    app.web
-        .save(answer, &new.0, MAX_SIZE, |done, total| {
-            let show = shown.elapsed() > PROGRESS_EVERY;
-            if show {
-                shown = Instant::now();
-            }
-            async move {
-                if let Some(c) = c.filter(|_| show) {
-                    let _ = c.say(progress("⬇️", name, done, total, start)).await;
-                }
-            }
-        })
-        .await?;
-
-    let (file, want) = (new.0.clone(), r.sha256.clone());
-    tokio::task::spawn_blocking(move || -> Result<()> {
-        let mut hash = Sha256::new();
-        std::io::copy(&mut std::fs::File::open(&file)?, &mut hash)?;
-        let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-        if got != want {
-            bail!("file yang terunduh tidak cocok dengan checksum-nya");
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))?;
-        }
-        Ok(())
-    })
-    .await??;
+    download(app, &r.asset, &new.0, MAX_SIZE, &name, c).await?;
+    executable(&new.0)?;
     let is = update::version_of(&new.0).await?;
     if is != r.version {
         bail!("isi rilis {} ternyata versi {is}", r.version);
@@ -286,6 +228,8 @@ pub fn outcome(app: &App) -> Result<Option<String>> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::Value;
+
     use super::*;
 
     #[test]
@@ -293,11 +237,11 @@ mod tests {
         let of = |tag: &str, url: &str, digest: Value| {
             let v = serde_json::json!({"tag_name": tag, "html_url": "p", "body": "b", "assets": [
                 {"name": "lain"}, {"name": "x", "size": 5, "browser_download_url": url, "digest": digest}]});
-            read_release(&v, "a/b", "x").map_err(|e| e.to_string())
+            read(Release::read(&v, "a/b"), "x").map_err(|e| e.to_string())
         };
         let url = "https://github.com/a/b/releases/download/v1.2.3/x";
         let r = of("v1.2.3", url, "sha256:AB".into()).unwrap();
-        assert_eq!((r.version.as_str(), r.size, r.sha256.as_str()), ("1.2.3", 5, "ab"));
+        assert_eq!((r.version.as_str(), r.asset.size, r.asset.sha256.as_str()), ("1.2.3", 5, "ab"));
         assert!(of("nightly", url, "sha256:ab".into()).unwrap_err().contains("bukan versi"));
         assert!(of("v1.2.3", url, Value::Null).unwrap_err().contains("checksum"));
         for bad in ["https://github.com/a/bb/releases/download/v1/x", "https://evil.com/x", ""] {

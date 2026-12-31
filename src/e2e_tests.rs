@@ -1036,7 +1036,7 @@ async fn clips_are_cut_and_converted() {
 
 /// Serves fixed answers over HTTP and records the requests. The key is the start of the path,
 /// which begins with the original host; see `Web::reroute`.
-async fn http(answers: Vec<(&'static str, u16, Vec<u8>)>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+pub async fn http(answers: Vec<(&'static str, u16, Vec<u8>)>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap().to_string();

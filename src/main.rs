@@ -5,6 +5,7 @@ mod config;
 mod ctx;
 mod dispatch;
 mod draw;
+mod github;
 mod groups;
 #[cfg(test)]
 mod dispatch_tests;
@@ -110,6 +111,8 @@ fn start(mode: Mode, path: &std::path::Path) -> Result<Control> {
     let config = Config::load(path)?;
     std::fs::create_dir_all(&config.data_dir)
         .with_context(|| format!("cannot create {}", config.data_dir.display()))?;
+    // SAFETY: the only other thread by now is the one of `update::begin`, which sleeps.
+    unsafe { plugins::deps::add_to_path(&config.data_dir) };
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)

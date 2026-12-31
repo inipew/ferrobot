@@ -81,7 +81,7 @@ fn base(c: &Ctx) -> Process {
 fn missing(e: std::io::Error) -> anyhow::Error {
     match e.kind() {
         std::io::ErrorKind::NotFound => {
-            anyhow!("yt-dlp belum terpasang di mesin bot. Pasang: pip install -U \"yt-dlp[default]\"")
+            anyhow!("yt-dlp belum terpasang di mesin bot, coba deps pasang")
         }
         _ => e.into(),
     }

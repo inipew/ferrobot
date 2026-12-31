@@ -148,7 +148,7 @@ async fn tts(c: &Ctx) -> Result<()> {
             return send_voice(c, &dir.0, &dir.0.join(out)).await;
         }
     }
-    Err(anyhow!("belum ada pembuat suara di mesin bot: pasang espeak-ng atau edge-tts"))
+    Err(anyhow!("belum ada pembuat suara di mesin bot, coba deps pasang"))
 }
 
 #[cfg(test)]

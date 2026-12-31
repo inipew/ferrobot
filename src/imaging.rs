@@ -111,7 +111,7 @@ pub async fn video_sticker(input: &Path, dir: &Path) -> Result<Sticker> {
         let done = match tokio::time::timeout(Duration::from_secs(120), run).await {
             Err(_) => bail!("ffmpeg terlalu lama"),
             Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {
-                bail!("sticker video dari video/GIF butuh ffmpeg, dan itu belum terpasang di sini")
+                bail!("sticker video dari video/GIF butuh ffmpeg, dan itu belum terpasang di sini. Coba deps pasang")
             }
             Ok(r) => r?,
         };
