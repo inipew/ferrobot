@@ -85,6 +85,9 @@ fn explain(e: &anyhow::Error) -> String {
             "FLOOD_WAIT" => {
                 return format!("kena limit Telegram, coba lagi {} detik", rpc.value.unwrap_or(0));
             }
+            "STICKER_EMOJI_INVALID" => "emoji itu tidak bisa dipakai untuk sticker",
+            "PACK_TITLE_INVALID" => "judul pack tidak valid",
+            "STICKER_INVALID" | "STICKERSET_INVALID" => "sticker itu bukan dari pack milikmu",
             _ => return format!("Telegram: {}", rpc.name),
         };
         return known.into();

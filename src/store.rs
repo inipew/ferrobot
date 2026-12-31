@@ -44,6 +44,19 @@ impl Store {
         self.save(&d)
     }
 
+    /// Changes a value in one step, starting from its default if it is missing.
+    pub fn update<T>(&self, ns: &str, key: &str, change: impl FnOnce(&mut T)) -> Result<()>
+    where
+        T: Serialize + DeserializeOwned + Default,
+    {
+        let mut d = self.lock();
+        let slot = d.entry(ns.into()).or_default().entry(key.into()).or_default();
+        let mut value: T = serde_json::from_value(slot.take()).unwrap_or_default();
+        change(&mut value);
+        *slot = serde_json::to_value(value)?;
+        self.save(&d)
+    }
+
     /// Returns whether the key existed.
     pub fn remove(&self, ns: &str, key: &str) -> Result<bool> {
         let mut d = self.lock();

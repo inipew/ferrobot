@@ -11,7 +11,7 @@ use crate::app::App;
 use crate::ctx::Ctx;
 use crate::util::esc;
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Content {
     pub html: String,
     /// ID of a copy in Saved Messages. File references expire, so the media is looked up fresh
@@ -46,7 +46,12 @@ impl Content {
     }
 
     pub async fn send(&self, app: &Arc<App>, chat: PeerRef, reply_to: Option<i32>) -> Result<()> {
-        let media = match self.media {
+        app.send(chat, reply_to, &self.html, self.load_media(app).await?.as_ref()).await?;
+        Ok(())
+    }
+
+    pub async fn load_media(&self, app: &App) -> Result<Option<Media>> {
+        Ok(match self.media {
             None => None,
             Some(id) => {
                 let me = PeerId::self_user().to_ambient_ref();
@@ -54,8 +59,6 @@ impl Content {
                 let m = found.into_iter().next().flatten().and_then(|m| m.media());
                 Some(m.context("salinan medianya di Saved Messages sudah terhapus")?)
             }
-        };
-        app.send(chat, reply_to, &self.html, media.as_ref()).await?;
-        Ok(())
+        })
     }
 }

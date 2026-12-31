@@ -4,7 +4,6 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use async_trait::async_trait;
-use grammers_client::peer::Peer;
 
 use super::content::Content;
 use crate::cmd;
@@ -50,8 +49,7 @@ impl Plugin for Filters {
     }
 
     async fn on_message(&self, ev: &Event<'_>) -> Result<Flow> {
-        let bot = matches!(ev.msg.sender(), Some(Peer::User(u)) if u.is_bot());
-        if ev.mine || bot || ev.msg.text().is_empty() {
+        if ev.mine || ev.msg.text().is_empty() {
             return Ok(Flow::Continue);
         }
         let ns = ns(&ev.msg.peer_id().to_string());
@@ -59,6 +57,10 @@ impl Plugin for Filters {
         let Some(key) = keys.into_iter().find(|k| matches(ev.msg.text(), k)) else {
             return Ok(Flow::Continue);
         };
+        // Only asked once a trigger matched: it may need a request to Telegram.
+        if ev.app.sender(ev.msg).await?.is_some_and(|u| u.is_bot()) {
+            return Ok(Flow::Continue);
+        }
         {
             let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
             last.retain(|_, t| t.elapsed() < COOLDOWN);

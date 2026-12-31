@@ -1,33 +1,150 @@
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::fmt::Write;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use async_trait::async_trait;
-use grammers_client::peer::Peer;
+use grammers_client::message::Message;
+use grammers_client::peer::User;
 use grammers_session::types::{PeerId, PeerKind};
 use serde::{Deserialize, Serialize};
+use tracing::info;
 
+use super::content::Content;
+use crate::app::App;
 use crate::cmd;
-use crate::ctx::Ctx;
+use crate::ctx::{Ctx, mention, peer_name, split_first};
 use crate::plugin::{Command, Event, Flow, Plugin};
-use crate::util::{esc, fmt_duration};
+use crate::util::{esc, fmt_duration, parse_duration};
 
-const COOLDOWN: Duration = Duration::from_secs(300);
+const NS: &str = "afk";
+const SETTINGS: &str = "afkset";
+/// Senders listed in the summary; more are only counted.
+const MAX_MISSED: usize = 40;
 
 #[derive(Default)]
 pub struct Afk {
-    last: Mutex<HashMap<PeerId, Instant>>,
+    /// Last reply per chat and sender, so that a second person in a group gets one too.
+    last: Mutex<HashMap<(PeerId, PeerId), Instant>>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 struct State {
     since: u64,
-    reason: String,
+    #[serde(default)]
+    until: Option<u64>,
+    #[serde(default)]
+    note: Content,
+}
+
+/// Messages of one person in one chat while away.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+struct Missed {
+    chat: String,
+    sender: String,
+    /// Ready-made HTML: who, and where.
+    label: String,
+    count: u32,
 }
 
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+fn setting(app: &App, key: &str) -> bool {
+    app.store.get(SETTINGS, key).unwrap_or(true)
+}
+
+fn cooldown(app: &App) -> Duration {
+    Duration::from_secs(app.store.get(SETTINGS, "jeda").unwrap_or(300))
+}
+
+/// The current state. An AFK whose time is up ends here.
+async fn state(app: &App) -> Result<Option<State>> {
+    let Some(st) = app.store.get::<State>(NS, "state") else { return Ok(None) };
+    if st.until.is_some_and(|t| t <= now()) {
+        finish(app).await?;
+        return Ok(None);
+    }
+    Ok(Some(st))
+}
+
+fn describe(st: &State) -> String {
+    let secs = |s| fmt_duration(Duration::from_secs(s));
+    let mut out = format!("💤 Lagi AFK sejak {} lalu", secs(now().saturating_sub(st.since)));
+    if !st.note.html.is_empty() {
+        out += &format!("\n{}", st.note.html);
+    }
+    if let Some(t) = st.until {
+        out += &format!("\nKira-kira balik {} lagi", secs(t.saturating_sub(now())));
+    }
+    out
+}
+
+/// For pmpermit, whose notice to a stranger also mentions the absence. Records the message too.
+pub async fn stranger(app: &App, m: &Message, u: &User) -> Result<Option<String>> {
+    let Some(st) = state(app).await? else { return Ok(None) };
+    record(app, m, u)?;
+    Ok(setting(app, "pm").then(|| describe(&st)))
+}
+
+fn record(app: &App, m: &Message, u: &User) -> Result<()> {
+    let mut who = mention(u.id(), &u.full_name());
+    if m.peer_id().kind() != PeerKind::User {
+        let chat = m.peer().map(peer_name).unwrap_or_else(|| "grup".into());
+        // Links work in supergroups only.
+        match (m.peer_id().kind(), m.peer_id().bare_id()) {
+            (PeerKind::Channel, Some(id)) => {
+                write!(who, " di <a href=\"https://t.me/c/{id}/{}\">{}</a>", m.id(), esc(&chat))?;
+            }
+            _ => write!(who, " di {}", esc(&chat))?,
+        }
+    }
+    let new = Missed {
+        chat: m.peer_id().to_string(),
+        sender: u.id().to_string(),
+        label: who,
+        count: 1,
+    };
+    app.store.update(NS, "missed", |list: &mut Vec<Missed>| add_missed(list, new))
+}
+
+fn add_missed(list: &mut Vec<Missed>, new: Missed) {
+    match list.iter_mut().find(|x| x.chat == new.chat && x.sender == new.sender) {
+        // Keeps the first link: that is where to start reading.
+        Some(x) => x.count += 1,
+        None => list.push(new),
+    }
+}
+
+/// Ends AFK and puts a summary in Saved Messages. Safe to call from several tasks: only the one
+/// that removes the state goes on.
+async fn finish(app: &App) -> Result<()> {
+    let st: Option<State> = app.store.get(NS, "state");
+    if !app.store.remove(NS, "state")? {
+        return Ok(());
+    }
+    let missed: Vec<Missed> = app.store.get(NS, "missed").unwrap_or_default();
+    app.store.remove(NS, "missed")?;
+    let gone = st.map_or(0, |s| now().saturating_sub(s.since));
+    info!("AFK selesai, {} pengirim tercatat", missed.len());
+    app.log(&summary(Duration::from_secs(gone), &missed)).await
+}
+
+fn summary(gone: Duration, missed: &[Missed]) -> String {
+    let mut out = format!("👋 AFK selesai setelah {}", fmt_duration(gone));
+    if missed.is_empty() {
+        return out + "\nTidak ada yang mencari kamu.";
+    }
+    out += "\n<b>Yang mencari kamu</b>";
+    for m in missed.iter().take(MAX_MISSED) {
+        out += &format!("\n• {} ({} pesan)", m.label, m.count);
+    }
+    if missed.len() > MAX_MISSED {
+        out += &format!("\n…dan {} lagi", missed.len() - MAX_MISSED);
+    }
+    out
 }
 
 #[async_trait]
@@ -36,53 +153,152 @@ impl Plugin for Afk {
         "afk"
     }
     fn commands(&self) -> Vec<Command> {
-        vec![cmd!(
-            Owner,
-            ["afk"],
-            "[alasan]",
-            "Jawab otomatis PM dan mention sampai kamu menulis pesan lagi",
-            afk
-        )]
+        vec![
+            cmd!(
+                Owner,
+                ["afk"],
+                "[durasi] [alasan]",
+                "Jawab otomatis PM dan mention. Berhenti saat kamu menulis pesan atau durasi habis. Reply ke foto/sticker untuk melampirkannya",
+                afk
+            ),
+            cmd!(
+                Owner,
+                ["afkset"],
+                "[pm|grup on|off] [jeda 5m]",
+                "Atur di mana AFK menjawab, dan jeda antar jawaban ke orang yang sama",
+                afkset
+            ),
+        ]
     }
 
     async fn on_message(&self, ev: &Event<'_>) -> Result<Flow> {
-        let Some(st) = ev.app.store.get::<State>("afk", "state") else {
+        let app: &Arc<App> = ev.app;
+        if !app.store.has(NS, "state") {
             return Ok(Flow::Continue);
-        };
+        }
         if ev.mine {
-            ev.app.store.remove("afk", "state")?;
-            self.last.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            // Saved Messages do not count: notes kept there are not a sign of being back, and
+            // the bot puts copies of media there itself.
+            if ev.msg.peer_id() != app.me.id {
+                self.last.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                finish(app).await?;
+            }
             return Ok(Flow::Continue);
         }
         let private = ev.msg.peer_id().kind() == PeerKind::User;
-        // Only people: bots, channels and service accounts get no reply.
-        let human = matches!(ev.msg.sender(), Some(Peer::User(u))
-            if !u.is_bot() && !u.verified() && !u.support());
-        if !human || !(private || ev.msg.mentioned()) {
+        if !(private || ev.msg.mentioned()) {
+            return Ok(Flow::Continue);
+        }
+        let Some(st) = state(app).await? else { return Ok(Flow::Continue) };
+        // Only people: bots and service accounts get no reply.
+        let Some(user) = app.sender(ev.msg).await? else { return Ok(Flow::Continue) };
+        if user.is_bot() || user.verified() || user.support() || user.is_self() {
+            return Ok(Flow::Continue);
+        }
+        record(app, ev.msg, &user)?;
+        if !setting(app, if private { "pm" } else { "grup" }) {
             return Ok(Flow::Continue);
         }
         {
+            let pause = cooldown(app);
             let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
-            last.retain(|_, t| t.elapsed() < COOLDOWN);
-            if last.contains_key(&ev.msg.peer_id()) {
+            last.retain(|_, t| t.elapsed() < pause);
+            let key = (ev.msg.peer_id(), user.id());
+            if last.contains_key(&key) {
                 return Ok(Flow::Continue);
             }
-            last.insert(ev.msg.peer_id(), Instant::now());
+            last.insert(key, Instant::now());
         }
-        let gone = fmt_duration(Duration::from_secs(now().saturating_sub(st.since)));
-        let mut text = format!("💤 Lagi AFK sejak {gone} lalu");
-        if !st.reason.is_empty() {
-            text += &format!("\n{}", esc(&st.reason));
-        }
-        ev.app
-            .send(ev.app.chat_of(ev.msg).await?, Some(ev.msg.id()), &text, None)
+        let media = st.note.load_media(app).await.unwrap_or_else(|e| {
+            info!("lampiran AFK dilewati: {e:#}");
+            None
+        });
+        app.send(app.chat_of(ev.msg).await?, Some(ev.msg.id()), &describe(&st), media.as_ref())
             .await?;
         Ok(Flow::Continue)
     }
 }
 
+/// `2h tidur` -> (2 hours, "tidur"). A unit is required, so `.afk 5 menit` is just a reason.
+fn split_time(args: &str) -> (Option<u64>, &str) {
+    let (first, rest) = split_first(args);
+    match parse_duration(first).filter(|_| first.ends_with(|c: char| c.is_ascii_alphabetic())) {
+        Some(d) if !d.is_zero() => (Some(d.as_secs()), rest),
+        _ => (None, args),
+    }
+}
+
 async fn afk(c: &Ctx) -> Result<()> {
-    let st = State { since: now(), reason: c.args.clone() };
-    c.app.store.set("afk", "state", &st)?;
-    c.say("💤 AFK aktif. Kirim pesan apa saja untuk mematikannya.").await
+    let (secs, reason) = split_time(&c.args);
+    let mut note = match c.reply().await? {
+        Some(_) => Content::capture(c, "").await?,
+        None => Content::default(),
+    };
+    if !reason.is_empty() {
+        note.html = esc(reason);
+    }
+    let until = secs.map(|s| now().saturating_add(s));
+    c.app.store.remove(NS, "missed")?;
+    c.app.store.set(NS, "state", &State { since: now(), until, note })?;
+    let end = match secs {
+        Some(s) => format!("Selesai {} lagi, atau saat", fmt_duration(Duration::from_secs(s))),
+        None => "Selesai saat".into(),
+    };
+    c.say(format!("💤 AFK aktif. {end} kamu menulis pesan di chat mana pun.")).await
+}
+
+async fn afkset(c: &Ctx) -> Result<()> {
+    let (key, value) = split_first(&c.args);
+    let key = if key == "group" { "grup" } else { key };
+    match (key, value) {
+        ("", _) => {}
+        ("pm" | "grup", "on" | "off") => c.app.store.set(SETTINGS, key, &(value == "on"))?,
+        ("jeda", v) => match parse_duration(v) {
+            Some(d) => c.app.store.set(SETTINGS, "jeda", &d.as_secs())?,
+            None => bail!("contoh: afkset jeda 10m"),
+        },
+        _ => bail!("pakai: afkset pm on|off, afkset grup on|off, atau afkset jeda 10m"),
+    }
+    let show = |k| if setting(&c.app, k) { "on" } else { "off" };
+    let mut out = format!(
+        "<b>Pengaturan AFK</b>\nPM: {}\nMention di grup: {}\nJeda per orang: {}",
+        show("pm"),
+        show("grup"),
+        fmt_duration(cooldown(&c.app))
+    );
+    match state(&c.app).await? {
+        Some(st) => write!(out, "\n\n{}", describe(&st))?,
+        None => out += "\n\nSekarang tidak AFK.",
+    }
+    c.say(out).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn time_and_reason() {
+        assert_eq!(split_time("2h tidur siang"), (Some(7200), "tidur siang"));
+        assert_eq!(split_time("30m"), (Some(1800), ""));
+        assert_eq!(split_time("5 menit lagi"), (None, "5 menit lagi"));
+        assert_eq!(split_time("makan"), (None, "makan"));
+        assert_eq!(split_time(""), (None, ""));
+    }
+
+    #[test]
+    fn missed_messages_are_grouped() {
+        let m = |chat: &str, sender: &str| Missed {
+            chat: chat.into(),
+            sender: sender.into(),
+            label: sender.into(),
+            count: 1,
+        };
+        let mut l = vec![];
+        for x in [m("1", "a"), m("1", "a"), m("2", "a")] {
+            add_missed(&mut l, x);
+        }
+        assert_eq!(l.iter().map(|x| x.count).collect::<Vec<_>>(), [2, 1]);
+        assert!(summary(Duration::from_secs(60), &l).contains("a (2 pesan)"));
+    }
 }

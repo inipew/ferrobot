@@ -4,12 +4,17 @@ mod ctx;
 mod dispatch;
 #[cfg(test)]
 mod dispatch_tests;
+#[cfg(test)]
+mod e2e_tests;
+mod imaging;
 mod login;
 mod plugin;
 mod plugins;
 mod script;
 mod session;
 mod store;
+#[cfg(test)]
+mod testserver;
 mod util;
 
 use std::path::PathBuf;
@@ -180,6 +185,7 @@ async fn connected(
         registry: Registry::new(plugins::all()),
         control,
         config,
+        users: Default::default(),
     });
     let (n, errors) = app.scripts.reload(|n| app.registry.find(n).is_some())?;
     for e in errors {

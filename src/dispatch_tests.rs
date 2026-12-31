@@ -39,6 +39,7 @@ fn app(dir: &std::path::Path) -> Arc<App> {
         started: Instant::now(),
         registry: Registry::new(crate::plugins::all()),
         control: mpsc::channel(1).0,
+        users: Default::default(),
     })
 }
 

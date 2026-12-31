@@ -1,13 +1,15 @@
-use std::sync::Arc;
-use std::time::Instant;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
 use grammers_client::Client;
 use grammers_client::media::Media;
 use grammers_client::message::{InputMessage, Message};
 use grammers_client::parsers::parse_html_message;
+use grammers_client::peer::{Peer, User};
 use grammers_session::Session;
-use grammers_session::types::{PeerId, PeerRef};
+use grammers_session::types::{PeerId, PeerKind, PeerRef};
 use tokio::sync::mpsc;
 
 use crate::config::Config;
@@ -21,6 +23,9 @@ use crate::store::Store;
 /// The bot sees its own messages as updates. Without the mark, a saved note or an auto-reply
 /// whose text looks like `.sh ...` would run as if the owner had typed it.
 pub const MARK: char = '\u{2060}';
+
+/// How long details of a sender (name, contact, bot...) are reused.
+const USER_TTL: Duration = Duration::from_secs(300);
 
 pub enum Control {
     Restart,
@@ -42,6 +47,7 @@ pub struct App {
     pub registry: Registry,
     pub scripts: Scripts,
     pub control: mpsc::Sender<Control>,
+    pub users: Mutex<HashMap<PeerId, (User, Instant)>>,
 }
 
 impl App {
@@ -55,7 +61,65 @@ impl App {
         if let Some(r) = m.peer_ref().await.map_err(|e| anyhow!("{e}"))? {
             return Ok(r);
         }
+        if m.peer_id().kind() == PeerKind::User {
+            // A stranger's first message, see `sender`: fetching it also stores their access hash.
+            self.refetch(m).await?;
+        }
         self.known_peer(m.peer_id()).await
+    }
+
+    /// The person who wrote `m`; `None` for channels and anonymous admins.
+    ///
+    /// Telegram delivers most private messages, and those of small groups, in a short form
+    /// without any details about the sender. `m.sender()` is then `None` although there is one,
+    /// so the message has to be fetched again in full.
+    pub async fn sender(&self, m: &Message) -> Result<Option<User>> {
+        let Some(id) = m.sender_id().filter(|id| id.kind() == PeerKind::User) else {
+            return Ok(None);
+        };
+        if let Some(Peer::User(u)) = m.sender() {
+            self.remember(u.clone());
+            return Ok(Some(u.clone()));
+        }
+        let known = self.users.lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned();
+        if let Some((u, at)) = known
+            && at.elapsed() < USER_TTL
+        {
+            return Ok(Some(u));
+        }
+        let full = self.refetch(m).await?;
+        let user = match full.as_ref().and_then(|m| m.sender()) {
+            Some(Peer::User(u)) => Some(u.clone()),
+            _ => None,
+        };
+        if let Some(u) = &user {
+            self.remember(u.clone());
+        }
+        Ok(user)
+    }
+
+    fn remember(&self, u: User) {
+        let mut users = self.users.lock().unwrap_or_else(|e| e.into_inner());
+        if users.len() > 2000 {
+            users.retain(|_, (_, at)| at.elapsed() < USER_TTL);
+        }
+        users.insert(u.id(), (u, Instant::now()));
+    }
+
+    async fn refetch(&self, m: &Message) -> Result<Option<Message>> {
+        let chat = match m.peer_id().kind() {
+            PeerKind::Channel => self.known_peer(m.peer_id()).await?,
+            // Only used to compare IDs: outside of channels, messages are found by ID alone.
+            _ => m.peer_id().to_ambient_ref(),
+        };
+        let found = self.client.get_messages_by_id(chat, &[m.id()]).await?;
+        Ok(found.into_iter().next().flatten())
+    }
+
+    /// Leaves a note for the owner in Saved Messages.
+    pub async fn log(&self, html: &str) -> Result<()> {
+        self.send(PeerId::self_user().to_ambient_ref(), None, html, None).await?;
+        Ok(())
     }
 
     pub async fn known_peer(&self, id: PeerId) -> Result<PeerRef> {
