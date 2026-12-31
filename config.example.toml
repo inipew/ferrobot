@@ -1,0 +1,12 @@
+# Get these at https://my.telegram.org/apps
+api_id = 0
+api_hash = ""
+
+prefix = "."
+data_dir = "data"
+
+# proxy = "socks5://127.0.0.1:2080"
+
+# Enables .sh. Anyone who gets into your Telegram account could then run commands on this machine.
+enable_shell = false
+shell_timeout_secs = 60

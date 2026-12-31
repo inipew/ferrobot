@@ -1,0 +1,19 @@
+[Unit]
+Description=Ferrobot Telegram userbot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=ferrobot
+WorkingDirectory=/opt/ferrobot
+ExecStart=/opt/ferrobot/ferrobot
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/ferrobot
+
+[Install]
+WantedBy=multi-user.target

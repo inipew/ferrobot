@@ -1,0 +1,236 @@
+use std::io::Cursor;
+use std::sync::Arc;
+
+use anyhow::{Context as _, Result, anyhow, bail};
+use grammers_client::message::{InputMessage, Message};
+use grammers_client::parsers::parse_html_message;
+use grammers_client::peer::Peer;
+use grammers_client::{InvocationError, tl};
+use grammers_session::types::{PeerId, PeerKind, PeerRef};
+use tokio::sync::Mutex;
+
+use crate::app::App;
+use crate::util::{MAX_MESSAGE, esc, utf16_len};
+
+/// Everything a command handler needs.
+pub struct Ctx {
+    pub app: Arc<App>,
+    pub msg: Message,
+    pub mine: bool,
+    pub args: String,
+    /// The reply being used as output when the command came from a sudo user.
+    output: Mutex<Option<Message>>,
+}
+
+/// A user (or channel) that a command acts upon.
+pub struct Target {
+    pub peer: PeerRef,
+    pub name: String,
+    /// Arguments left after the part that named the target.
+    pub rest: String,
+}
+
+impl Target {
+    pub fn link(&self) -> String {
+        mention(self.peer.id, &self.name)
+    }
+}
+
+pub fn mention(id: PeerId, name: &str) -> String {
+    match (id.kind(), id.bare_id()) {
+        (PeerKind::User, Some(n)) => format!("<a href=\"tg://user?id={n}\">{}</a>", esc(name)),
+        _ => format!("<b>{}</b>", esc(name)),
+    }
+}
+
+pub fn peer_name(p: &Peer) -> String {
+    match p {
+        Peer::User(u) => u.full_name(),
+        p => p.name().unwrap_or("?").to_string(),
+    }
+}
+
+/// The forum topic a message belongs to, `None` outside of forums and in "General".
+pub fn topic_of(m: &Message) -> Option<i32> {
+    match m.reply_header()? {
+        tl::enums::MessageReplyHeader::Header(h) if h.forum_topic => {
+            h.reply_to_top_id.or(h.reply_to_msg_id)
+        }
+        _ => None,
+    }
+}
+
+/// The message explicitly replied to. A plain message in a topic also has a reply header, which
+/// points to the topic itself; that one is not a reply.
+pub fn reply_id_of(m: &Message) -> Option<i32> {
+    match m.reply_header()? {
+        tl::enums::MessageReplyHeader::Header(h) => {
+            if h.forum_topic && h.reply_to_top_id.is_none() {
+                None
+            } else {
+                h.reply_to_msg_id
+            }
+        }
+        _ => None,
+    }
+}
+
+impl Ctx {
+    pub fn new(app: Arc<App>, msg: Message, mine: bool, args: String) -> Self {
+        Self { app, msg, mine, args, output: Mutex::new(None) }
+    }
+
+    pub async fn chat(&self) -> Result<PeerRef> {
+        self.app.chat_of(&self.msg).await
+    }
+
+    /// Key for per-chat data in the store.
+    pub fn chat_key(&self) -> String {
+        self.msg.peer_id().to_string()
+    }
+
+    pub async fn reply(&self) -> Result<Option<Message>> {
+        if reply_id_of(&self.msg).is_none() {
+            return Ok(None);
+        }
+        Ok(self.msg.get_reply().await?)
+    }
+
+    pub async fn need_reply(&self) -> Result<Message> {
+        self.reply().await?.context("reply ke sebuah pesan dulu")
+    }
+
+    /// Where a new message should be attached: the replied message, else the current topic.
+    pub fn anchor(&self) -> Option<i32> {
+        reply_id_of(&self.msg).or_else(|| topic_of(&self.msg))
+    }
+
+    /// Shows the command's result: edits the owner's own message, or answers a sudo user's.
+    /// May be called repeatedly to show progress. Text too long for a message goes out as a file.
+    pub async fn say(&self, html: impl AsRef<str>) -> Result<()> {
+        let html = html.as_ref();
+        let (plain, _) = parse_html_message(html);
+        if utf16_len(&plain) > MAX_MESSAGE {
+            self.say_short("📄 Hasilnya panjang, dikirim sebagai file.").await?;
+            return self.send_text_file("output.txt", &plain).await;
+        }
+        self.say_short(html).await
+    }
+
+    async fn say_short(&self, html: &str) -> Result<()> {
+        let body = InputMessage::new().html(html).link_preview(false);
+        let edited = if self.mine {
+            self.msg.edit(body).await
+        } else {
+            let mut out = self.output.lock().await;
+            match out.as_ref() {
+                Some(m) => m.edit(body).await,
+                None => {
+                    let sent = self
+                        .app
+                        .send(self.chat().await?, Some(self.msg.id()), html, None)
+                        .await?;
+                    *out = Some(sent);
+                    Ok(())
+                }
+            }
+        };
+        match edited {
+            Err(InvocationError::Rpc(e)) if e.is("MESSAGE_NOT_MODIFIED") => Ok(()),
+            other => Ok(other?),
+        }
+    }
+
+    pub async fn send_text_file(&self, name: &str, text: &str) -> Result<()> {
+        let bytes = text.as_bytes();
+        let up = self
+            .app
+            .client
+            .upload_stream(&mut Cursor::new(bytes), bytes.len(), name.into())
+            .await?;
+        let msg = InputMessage::new().text("").file(up).reply_to(self.anchor());
+        self.app.client.send_message(self.chat().await?, msg).await?;
+        Ok(())
+    }
+
+    /// Removes the command itself, when it is the owner's.
+    pub async fn delete_command(&self) -> Result<()> {
+        if self.mine {
+            self.msg.delete().await?;
+        }
+        Ok(())
+    }
+
+    /// Finds whom a command is about: the replied sender, `@username`, an ID, or a text mention.
+    pub async fn target(&self) -> Result<Target> {
+        if let Some(r) = self.reply().await? {
+            let id = r.sender_id().context("pesan itu tidak punya pengirim (admin anonim?)")?;
+            let peer = match r.sender_ref().await.map_err(|e| anyhow!("{e}"))? {
+                Some(p) => p,
+                None => self.app.known_peer(id).await?,
+            };
+            let name = r.sender().map(peer_name).unwrap_or_else(|| id.to_string());
+            return Ok(Target { peer, name, rest: self.args.clone() });
+        }
+
+        if let Some((user_id, end)) = self.text_mention() {
+            let id = PeerId::user(user_id).context("ID tidak valid")?;
+            let units: Vec<u16> = self.msg.text().encode_utf16().skip(end).collect();
+            let rest = String::from_utf16_lossy(&units).trim().to_string();
+            return self.target_from_ref(self.app.known_peer(id).await?, rest).await;
+        }
+
+        let (first, rest) = split_first(&self.args);
+        if let Some(name) = first.strip_prefix('@') {
+            let p = self
+                .app
+                .client
+                .resolve_username(name)
+                .await?
+                .with_context(|| format!("@{name} tidak ditemukan"))?;
+            let peer = p
+                .to_ref()
+                .await
+                .map_err(|e| anyhow!("{e}"))?
+                .with_context(|| format!("@{name} tidak bisa diakses"))?;
+            return Ok(Target { peer, name: peer_name(&p), rest: rest.into() });
+        }
+        if let Ok(n) = first.parse::<i64>() {
+            let id = PeerId::from_bot_api_dialog_id(n).context("ID tidak valid")?;
+            return self.target_from_ref(self.app.known_peer(id).await?, rest.into()).await;
+        }
+        bail!("siapa? Reply ke pesannya, atau tulis @username / ID")
+    }
+
+    /// Like [`Self::target`], but refuses the owner's own account.
+    pub async fn other_target(&self) -> Result<Target> {
+        let t = self.target().await?;
+        if t.peer.id == self.app.me.id || t.peer.id == PeerId::self_user() {
+            bail!("itu akun userbot ini sendiri");
+        }
+        Ok(t)
+    }
+
+    async fn target_from_ref(&self, peer: PeerRef, rest: String) -> Result<Target> {
+        let p = self.app.client.resolve_peer(peer).await?;
+        Ok(Target { peer, name: peer_name(&p), rest })
+    }
+
+    /// First mention of a user without a username: `(user ID, end offset in UTF-16 units)`.
+    fn text_mention(&self) -> Option<(i64, usize)> {
+        self.msg.fmt_entities()?.iter().find_map(|e| match e {
+            tl::enums::MessageEntity::MentionName(m) => {
+                Some((m.user_id, (m.offset + m.length) as usize))
+            }
+            _ => None,
+        })
+    }
+}
+
+pub fn split_first(s: &str) -> (&str, &str) {
+    let s = s.trim();
+    match s.split_once(char::is_whitespace) {
+        Some((a, b)) => (a, b.trim()),
+        None => (s, ""),
+    }
+}

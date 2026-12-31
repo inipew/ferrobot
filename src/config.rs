@@ -1,0 +1,108 @@
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    #[serde(default)]
+    pub api_id: i32,
+    #[serde(default)]
+    pub api_hash: String,
+    /// One character that starts a command, e.g. `.ping`.
+    #[serde(default = "default_prefix")]
+    pub prefix: char,
+    /// Holds the session, database, downloads and scripts.
+    #[serde(default = "default_data_dir")]
+    pub data_dir: PathBuf,
+    /// socks5://[user:pass@]host:port
+    #[serde(default)]
+    pub proxy: Option<String>,
+    /// Enables `.sh`. Anyone who can use your Telegram account can then run shell commands here.
+    #[serde(default)]
+    pub enable_shell: bool,
+    #[serde(default = "default_shell_timeout")]
+    pub shell_timeout_secs: u64,
+}
+
+fn default_prefix() -> char {
+    '.'
+}
+fn default_data_dir() -> PathBuf {
+    "data".into()
+}
+fn default_shell_timeout() -> u64 {
+    60
+}
+
+impl Config {
+    /// Reads the TOML file (optional), then lets TG_API_ID / TG_API_HASH / FERROBOT_PROXY override it.
+    pub fn load(path: &Path) -> Result<Self> {
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
+        };
+        let mut cfg: Config =
+            toml::from_str(&text).with_context(|| format!("invalid config {}", path.display()))?;
+        if let Ok(v) = std::env::var("TG_API_ID") {
+            cfg.api_id = v.parse().context("TG_API_ID is not a number")?;
+        }
+        if let Ok(v) = std::env::var("TG_API_HASH") {
+            cfg.api_hash = v;
+        }
+        if let Ok(v) = std::env::var("FERROBOT_PROXY") {
+            cfg.proxy = Some(v).filter(|v| !v.is_empty());
+        }
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    fn validate(&self) -> Result<()> {
+        if self.api_id <= 0 || self.api_hash.is_empty() {
+            bail!(
+                "api_id and api_hash are missing. Get them at https://my.telegram.org/apps, \
+                 then set them in config.toml or TG_API_ID / TG_API_HASH"
+            );
+        }
+        if self.prefix.is_alphanumeric() || self.prefix.is_whitespace() || self.prefix == '#' {
+            bail!("prefix must be a symbol other than '#' (that one opens notes)");
+        }
+        Ok(())
+    }
+
+    pub fn session_file(&self) -> PathBuf {
+        self.data_dir.join("session.json")
+    }
+    pub fn store_file(&self) -> PathBuf {
+        self.data_dir.join("store.json")
+    }
+    pub fn downloads_dir(&self) -> PathBuf {
+        self.data_dir.join("downloads")
+    }
+    pub fn scripts_dir(&self) -> PathBuf {
+        self.data_dir.join("scripts")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_and_validation() {
+        let c: Config = toml::from_str("api_id = 1\napi_hash = 'x'").unwrap();
+        assert_eq!(c.prefix, '.');
+        assert!(!c.enable_shell);
+        c.validate().unwrap();
+        let bad: Config = toml::from_str("api_id = 1\napi_hash = 'x'\nprefix = 'a'").unwrap();
+        assert!(bad.validate().is_err());
+        assert!(toml::from_str::<Config>("api_idd = 1").is_err());
+    }
+
+    #[test]
+    fn example_config_parses() {
+        toml::from_str::<Config>(include_str!("../config.example.toml")).unwrap();
+    }
+}

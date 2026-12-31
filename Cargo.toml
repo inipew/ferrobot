@@ -1,0 +1,36 @@
+[package]
+name = "ferrobot"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Telegram userbot in native Rust over MTProto"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+async-trait = "0.1"
+fastrand = "2"
+grammers-client = { version = "0.12", features = ["html", "proxy"] }
+# default-features = false drops the libsql (C) backend; src/session.rs replaces it.
+grammers-session = { version = "0.12", default-features = false, features = ["serde"] }
+grammers-mtsender = { version = "0.12", features = ["proxy"] }
+rhai = { version = "1", features = ["sync", "serde"] }
+rpassword = "7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "process", "fs", "io-util", "time", "sync"] }
+toml = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true
