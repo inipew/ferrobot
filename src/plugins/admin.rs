@@ -7,13 +7,27 @@ use grammers_client::tl;
 use grammers_session::types::{PeerKind, PeerRef};
 
 use crate::app::App;
-use crate::cmd;
 use crate::ctx::{Ctx, Target, mention, split_first, topic_of};
-use crate::plugin::{Command, Plugin};
+use crate::plugin::{ActionFn, Answer, Command, Plugin, Press};
+use crate::ui::{Button, Keyboard, Text, View};
 use crate::util::{esc, fmt_duration, parse_duration};
+use crate::{action, cmd};
 
 /// A slip of the finger must not empty years of history.
 const MAX_PURGE: usize = 5000;
+/// Above this many messages, `.purge` asks for a button press before deleting:
+/// a permanent mass-delete should never happen from one mistaken reply.
+const PURGE_CONFIRM: usize = 100;
+const PURGE_NS: &str = "purge";
+
+/// A large purge held back, waiting for the owner to confirm with a button.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PendingPurge {
+    chat: PeerRef,
+    /// The `.purge` command message, deleted together with the rest on confirm.
+    anchor: i32,
+    ids: Vec<i32>,
+}
 
 pub struct Admin;
 
@@ -53,6 +67,9 @@ impl Plugin for Admin {
             cmd!(Owner, ["purge"], "", "Hapus semua pesan dari yang di-reply sampai sini", purge),
             cmd!(Owner, ["purgeme"], "<jumlah>", "Hapus N pesan terakhirmu di chat ini", purgeme),
         ]
+    }
+    fn actions(&self) -> Vec<(&'static str, ActionFn)> {
+        vec![action!("purge", press_purge)]
     }
 }
 
@@ -392,7 +409,37 @@ async fn purge(c: &Ctx) -> Result<()> {
             bail!("lebih dari {MAX_PURGE} pesan. Reply ke pesan yang lebih dekat");
         }
     }
+    if ids.len() > PURGE_CONFIRM {
+        return confirm_purge(c, ids).await;
+    }
     delete_and_report(c, ids).await
+}
+
+/// Holds a big purge and shows a button, so the owner sees the count before
+/// anything is deleted for good.
+async fn confirm_purge(c: &Ctx, ids: Vec<i32>) -> Result<()> {
+    let chat = c.chat().await?;
+    let anchor = c.msg.id();
+    let n = ids.len();
+    let key = format!("{}:{anchor}", chat.id);
+    c.app.store.set(PURGE_NS, &key, &PendingPurge { chat, anchor, ids })?;
+    let text = Text::new()
+        .title("⚠️ Hapus banyak pesan")
+        .line(format!("Akan menghapus {n} pesan permanen — tidak bisa dibatalkan."))
+        .hint("Tekan untuk lanjut, atau tutup untuk batal.");
+    let button = Button::call(format!("🗑 Hapus {n} pesan"), "purge", &key);
+    c.show(View::new(text).keys(Keyboard::new().row([button]).close())).await
+}
+
+async fn press_purge(p: &Press) -> Result<Answer> {
+    let Some(pp) = p.app.store.get::<PendingPurge>(PURGE_NS, &p.arg) else {
+        return Ok(Answer::Toast("Konfirmasi sudah kedaluwarsa".into()));
+    };
+    p.app.store.remove(PURGE_NS, &p.arg)?;
+    let mut ids = pp.ids;
+    ids.push(pp.anchor);
+    let deleted = delete_ids(&p.app, pp.chat, &ids).await?;
+    Ok(Answer::View(View::html(format!("🧹 {deleted} pesan dihapus"))))
 }
 
 async fn purgeme(c: &Ctx) -> Result<()> {
@@ -414,13 +461,19 @@ async fn purgeme(c: &Ctx) -> Result<()> {
 
 async fn delete_and_report(c: &Ctx, ids: Vec<i32>) -> Result<()> {
     let chat = c.chat().await?;
-    let mut deleted = 0;
-    for part in ids.chunks(100) {
-        deleted += c.app.client.delete_messages(chat, part).await?;
-    }
+    let deleted = delete_ids(&c.app, chat, &ids).await?;
     c.say(format!("🧹 {deleted} pesan dihapus")).await?;
     tokio::time::sleep(Duration::from_secs(3)).await;
     c.delete_command().await
+}
+
+/// Telegram accepts at most 100 message IDs per delete call.
+async fn delete_ids(app: &App, chat: PeerRef, ids: &[i32]) -> Result<usize> {
+    let mut deleted = 0;
+    for part in ids.chunks(100) {
+        deleted += app.client.delete_messages(chat, part).await?;
+    }
+    Ok(deleted)
 }
 
 #[cfg(test)]

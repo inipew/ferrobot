@@ -93,10 +93,11 @@ Setiap orang dibatasi 20 pesan per menit. Mengganti `bot_token` ke bot lain bera
 | update | `update` |
 | deps | `deps` |
 | backup | `backup` `restore` |
-| myxl | `myxl` `kuota` `beli` |
 
 Target bisa lewat reply, `@username`, atau ID. Durasi: `30m`, `2h`, `7d`.
 
+- **`.purge` banyak pesan:** kalau yang akan terhapus lebih dari 100 pesan, bot menampilkan
+  tombol konfirmasi dengan jumlahnya dulu — penghapusan permanen tidak jalan sampai ditekan.
 - **Salah ketik?** Edit pesannya. Command dijalankan dari hasil edit (sampai 10 menit).
 - **Alias:** `.alias b ban 1d`, lalu `.b spam`
 - **Batalkan:** reply `.cancel` ke command yang masih jalan, atau lihat `.tasks`
@@ -264,43 +265,6 @@ Font bawaan di `assets/` (Open Sans, Noto Emoji) berlisensi OFL.
   - `apt install espeak-ng`: offline, terdengar seperti robot, tanpa Jawa dan Sunda.
 
   Kalau dua-duanya terpasang, yang dipakai edge-tts. Ubah dengan `tts` di config.
-
-## MyXL
-
-Kelola nomor prabayar XL lewat API yang sama dengan aplikasi myXL resmi: login OTP, cek kuota, cari
-dan beli paket. Hanya untuk pemilik, karena menyimpan akses penuh ke akun dan bisa menghabiskan pulsa
-atau saldo sungguhan.
-
-- **Login:** `.myxl login 0819…` (OTP via SMS), lalu `.myxl otp 0819… 123456`.
-- **Akun:** `.myxl accounts`, `.myxl use <nomor/alias>`, `.myxl alias <nomor> <nama>`, `.myxl del`,
-  `.myxl status`. Beberapa nomor bisa disimpan; satu aktif pada satu waktu.
-- **Kuota:** `.kuota` (atau `.myxl kuota`) menampilkan pulsa, masa aktif dan tiap paket aktif dengan
-  progress bar. Ada tombol **Muat ulang**.
-- **Paket:** `.myxl family <family_code>` mencari daftar paket, `.myxl paket <option_code>` melihat
-  detail, `.myxl saved [list|add|del|buy]` mengelola favorit.
-- **Beli:** `.myxl buy <option_code> [metode] [harga] [nomor]` atau `.beli …`. Metode: `pulsa`
-  (default), `qris`, `gopay`/`ovo`/`dana`/`shopeepay`, `decoy_balance`/`decoy_qris`/`decoy_qris0`.
-  Argumen `harga` menimpa nominal, `nomor` mengisi nomor e-wallet. Setiap pembelian minta
-  **konfirmasi tombol** dulu, dan harga dicek ulang ke operator sebelum ditagih.
-- **QRIS:** setelah beli via QRIS, `.myxl qris` menampilkan tagihan aktif dan mengirim gambar QR
-  (berlaku 5 menit). `.myxl qris cancel` menghapus tagihan tersimpan di bot (tidak membatalkan di
-  operator).
-- **Notifikasi:** `.myxl notif` menampilkan kotak notifikasi MyXL (brief/detail, dibaca/belum),
-  `.myxl notif read` menandai semua dibaca.
-- **Peringatan kuota menipis:** `.myxl alert on` memantau semua akun tiap 30 menit dan memperingatkan
-  saat sisa data di bawah batas. `.myxl alert here` mengirim ke chat ini (default: chat log),
-  `.myxl alert threshold <gb>` mengatur batas (default 1 GB), `.myxl alert test` mengecek sekarang.
-- **Token:** `.myxl refresh` memperbarui sesi satu akun. `.myxl schedule on|off|status|interval
-  <jam>|run` menjadwalkan refresh otomatis token semua akun (default tiap 6 jam) supaya sesi tidak
-  kedaluwarsa.
-- **Menu tombol:** `.myxl` tanpa argumen membuka dashboard tombol — kuota, akun, notifikasi, favorit
-  (dengan tombol beli per paket) dan jadwal token — semuanya bisa dinavigasi tanpa mengetik ulang.
-
-Kunci API dan tanda tangan protokol ada di `src/plugins/myxl/crypto.rs`; ubah di sana kalau XL
-mengganti nilainya. File session dan token akun sama sensitifnya dengan login Telegram — jangan
-dibagikan. Kotak notifikasi, peringatan kuota menipis, dan menu tombol sudah diikutkan. Yang disederhanakan dari
-versi Go: pengaturan maintenance yang sangat rinci (timezone, jendela refresh, scope akun, riwayat run,
-routing notifikasi ke banyak tujuan) — diganti oleh `.myxl schedule` dan `.myxl alert` di atas.
 
 ## Internet
 

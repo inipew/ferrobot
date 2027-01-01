@@ -19,7 +19,6 @@ mod greetings;
 mod guard;
 mod internet;
 mod misc;
-pub mod myxl;
 mod nightmode;
 mod notes;
 mod ocr;
@@ -86,6 +85,5 @@ pub fn all() -> Vec<Box<dyn Plugin>> {
         Box::new(update::Updates::default()),
         Box::new(deps::Deps::default()),
         Box::new(backup::Backup::default()),
-        Box::new(myxl::MyXl::default()),
     ]
 }
