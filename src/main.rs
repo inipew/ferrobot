@@ -26,6 +26,7 @@ mod testserver;
 mod ui;
 mod update;
 mod util;
+mod wakeup;
 mod web;
 mod when;
 
@@ -98,7 +99,10 @@ fn main() -> Result<()> {
     let outcome = std::panic::catch_unwind(|| start(mode, &path))
         .unwrap_or_else(|_| Err(anyhow!("program berhenti karena kesalahan internal")));
     match outcome {
-        Ok(Control::Restart) => update::restart(),
+        Ok(Control::Restart) => {
+            std::thread::sleep(wakeup::PAUSE);
+            update::restart()
+        }
         Ok(Control::Shutdown) => Ok(()),
         Err(e) => {
             // Does not return if this is a new version and the old one takes over.
@@ -218,7 +222,7 @@ async fn connected(
 
     // catch_up is off on purpose: commands sent while the bot was down should not run hours later.
     let mut stream = client
-        .stream_updates(updates, UpdatesConfiguration { catch_up: false })
+        .stream_updates(wakeup::watch(updates), UpdatesConfiguration { catch_up: false })
         .await
         .map_err(|e| anyhow!("{e}"))?;
     let mut tasks = JoinSet::new();

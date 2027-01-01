@@ -81,7 +81,7 @@ pub async fn connect(
         bail!("mode inline @{username} belum aktif. Kirim /setinline ke @BotFather, lalu restart");
     }
     let mut stream = client
-        .stream_updates(updates, UpdatesConfiguration { catch_up: false })
+        .stream_updates(crate::wakeup::watch(updates), UpdatesConfiguration { catch_up: false })
         .await
         .map_err(|e| anyhow!("{e}"))?;
     let bot = Arc::new(Assistant {

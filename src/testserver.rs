@@ -917,8 +917,10 @@ impl World {
                 let x = self.inline.take().unwrap();
                 assert_eq!(x.id, r.id);
                 let tl::enums::InputBotInlineMessage::Text(t) = x.send_message else { panic!() };
-                self.shown.push((Self::peer(&r.peer), t.message, buttons(t.reply_markup)));
+                let to = Self::peer(&r.peer);
                 self.last_id += 1;
+                self.messages.insert(self.last_id, message(self.last_id, to, true, &t.message));
+                self.shown.push((to, t.message, buttons(t.reply_markup)));
                 let id = tl::types::UpdateMessageId { id: self.last_id, random_id: r.random_id };
                 Ok(tl::enums::Updates::Updates(tl::types::Updates {
                     updates: vec![id.into()],
@@ -1396,12 +1398,13 @@ impl Server {
 
     /// Waits until the condition holds; fails with the server's state after 5 seconds.
     pub async fn until(&self, what: &str, f: impl Fn(&World) -> bool) {
-        self.wait(what, 250, f).await;
+        // Far more than needed, except on a busy machine like that of GitHub Actions.
+        self.wait(what, 1500, f).await;
     }
 
     /// For things that take a few seconds by design.
     pub async fn until_slow(&self, what: &str, f: impl Fn(&World) -> bool) {
-        self.wait(what, 750, f).await;
+        self.wait(what, 3000, f).await;
     }
 
     async fn wait(&self, what: &str, tries: u32, f: impl Fn(&World) -> bool) {

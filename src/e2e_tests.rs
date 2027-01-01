@@ -667,10 +667,15 @@ async fn big_purges_work_without_buttons() {
 #[tokio::test]
 async fn small_results_go_away() {
     let s = start().await;
-    command(&s, 1, ".ping").await;
-    let t = command(&s, 2, ".autodel 30s").await;
-    assert!(t.contains("aktif") && t.contains("ping"), "{t}");
-    s.app.store.set("autodel", "delay", &1).unwrap();
+    s.full(message(1, ME, false, ".ping"));
+    // It edits twice; the second must not pass for the answer to the next command.
+    s.until("pong", |w| w.edits.last().is_some_and(|e| e.contains("Edit:"))).await;
+    // The bot decides about a result only after showing it: still with `autodel` off here.
+    s.settle().await;
+    // Without the command: its own result would go as well, after 30 seconds or after 2,
+    // depending on which the bot sees first.
+    s.app.store.set("autodel", "on", &true).unwrap();
+    s.app.store.set("autodel", "delay", &2).unwrap();
     s.full(message(3, ME, false, ".ping"));
     s.full(message(4, ME, false, ".whois"));
     s.full(message(5, ME, false, ".cuaca"));
@@ -680,11 +685,13 @@ async fn small_results_go_away() {
     // Corrected into an ordinary message before the time is up.
     s.world.lock().unwrap().messages.get_mut(&6).unwrap().message = "besok ya".into();
     s.until("removed", |w| w.deleted.contains(&3) && w.deleted.contains(&5)).await;
-    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
     let mut gone = s.world.lock().unwrap().deleted.clone();
     gone.sort();
     assert_eq!(gone, [3, 5]);
 
+    let t = command(&s, 2, ".autodel 30s").await;
+    assert!(t.contains("aktif") && t.contains("30s") && t.contains("ping"), "{t}");
     assert!(command(&s, 7, ".autodel whois").await.contains("whois"));
     assert!(!command(&s, 8, ".autodel ping").await.contains("ping"));
     assert!(command(&s, 9, ".autodel off").await.contains("mati"));
@@ -694,22 +701,20 @@ async fn small_results_go_away() {
 async fn panels_go_away_unless_used() {
     let s = start().await.with_helper().await;
     s.app.store.set("autodel", "on", &true).unwrap();
-    s.app.store.set("autodel", "delay", &1).unwrap();
+    s.app.store.set("autodel", "delay", &2).unwrap();
     s.full(message(1, BUDI, true, ".help"));
     s.until("menu", |w| !w.shown.is_empty() && w.deleted == [1]).await;
-    let put = |text: String| {
-        let mut w = s.world.lock().unwrap();
-        let id = w.last_id;
-        w.messages.insert(id, message(id, BUDI, true, &text));
-        id
-    };
-    let shown = |n: usize| s.world.lock().unwrap().shown[n].1.clone();
-    let id = put(shown(0));
+    let id = s.world.lock().unwrap().last_id;
     s.until("gone", |w| w.deleted.contains(&id)).await;
     s.full(message(2, BUDI, true, ".help"));
-    s.until("menu", |w| w.shown.len() == 2 && w.deleted.contains(&2)).await;
-    let id = put("halaman lain".into());
-    tokio::time::sleep(std::time::Duration::from_millis(1600)).await;
+    s.until("used", |w| w.shown.len() == 2).await;
+    let id = {
+        let mut w = s.world.lock().unwrap();
+        let id = w.last_id;
+        w.messages.get_mut(&id).unwrap().message = "halaman lain".into();
+        id
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(2600)).await;
     assert!(!s.world.lock().unwrap().deleted.contains(&id));
 }
 

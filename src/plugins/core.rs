@@ -165,6 +165,11 @@ async fn help(c: &Ctx) -> Result<()> {
 }
 
 async fn ping(c: &Ctx) -> Result<()> {
+    // By whole seconds and two clocks, so a small difference means nothing. An edited command
+    // is as old as its message.
+    let late = c.app.now().timestamp().as_second() - c.msg.date().as_second();
+    let late = (c.msg.edit_date().is_none() && late >= 2)
+        .then(|| format!("\nTerlambat diterima: <code>{late} detik</code>"));
     let t = Instant::now();
     c.app.client.invoke(&tl::functions::help::GetNearestDc {}).await?;
     let rpc = t.elapsed();
@@ -172,9 +177,10 @@ async fn ping(c: &Ctx) -> Result<()> {
     c.say("🏓 …").await?;
     let edit = t.elapsed();
     c.say(format!(
-        "🏓 <b>Pong</b>\nRPC: <code>{} ms</code>\nEdit: <code>{} ms</code>",
+        "🏓 <b>Pong</b>\nRPC: <code>{} ms</code>\nEdit: <code>{} ms</code>{}",
         rpc.as_millis(),
-        edit.as_millis()
+        edit.as_millis(),
+        late.unwrap_or_default()
     ))
     .await
 }
