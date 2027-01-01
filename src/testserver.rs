@@ -1,7 +1,7 @@
 //! A tiny Telegram server for tests: real MTProto encryption over a local socket, with just the
 //! API methods the bot uses. The session starts with a shared key, which skips the key exchange.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::net::SocketAddrV4;
 use std::sync::{Arc, Mutex};
@@ -42,6 +42,8 @@ pub struct World {
     pub messages: HashMap<i32, tl::types::Message>,
     /// What `messages.search` finds: earlier messages of the owner.
     pub history: Vec<tl::types::Message>,
+    /// Service messages in the history of the group, by ID.
+    pub events: BTreeMap<i32, tl::enums::MessageAction>,
     /// (user ID, or ME for Saved Messages; text), in order.
     pub sent: Vec<(i64, String)>,
     pub edits: Vec<String>,
@@ -250,6 +252,34 @@ pub fn message(id: i32, chat: i64, out: bool, text: &str) -> tl::types::Message 
         tl::enums::Message::Message(m) => m,
         _ => unreachable!(),
     }
+}
+
+/// A service message in the group.
+fn event(id: i32, from: i64, action: tl::enums::MessageAction) -> tl::enums::Message {
+    let mut buf = vec![];
+    let mut b = |x: &[u8]| buf.extend_from_slice(x);
+    tl::types::MessageService::CONSTRUCTOR_ID.serialize(&mut b);
+    (1u32 << 8).serialize(&mut b);
+    id.serialize(&mut b);
+    tl::enums::Peer::User(tl::types::PeerUser { user_id: from }).serialize(&mut b);
+    tl::enums::Peer::Channel(tl::types::PeerChannel { channel_id: GROUP }).serialize(&mut b);
+    1i32.serialize(&mut b);
+    action.serialize(&mut b);
+    tl::enums::Message::from_bytes(&buf).unwrap()
+}
+
+/// In a forum topic, as an answer to `to` or just written there.
+pub fn in_topic(mut m: tl::types::Message, topic: i32, to: Option<i32>) -> tl::types::Message {
+    let mut buf = vec![];
+    let mut b = |x: &[u8]| buf.extend_from_slice(x);
+    tl::types::MessageReplyHeader::CONSTRUCTOR_ID.serialize(&mut b);
+    (1u32 << 3 | 1 << 4 | u32::from(to.is_some()) << 1).serialize(&mut b);
+    to.unwrap_or(topic).serialize(&mut b);
+    if to.is_some() {
+        topic.serialize(&mut b);
+    }
+    m.reply_to = Some(tl::enums::MessageReplyHeader::from_bytes(&buf).unwrap());
+    m
 }
 
 pub fn replying(mut m: tl::types::Message, to: i32) -> tl::types::Message {
@@ -482,8 +512,12 @@ impl World {
     }
 
     fn listing(&self, messages: Vec<tl::types::Message>) -> Reply {
+        self.listing_of(messages.into_iter().map(tl::enums::Message::Message).collect())
+    }
+
+    fn listing_of(&self, messages: Vec<tl::enums::Message>) -> Reply {
         Ok(bytes(&tl::enums::messages::Messages::Messages(tl::types::messages::Messages {
-            messages: messages.into_iter().map(tl::enums::Message::Message).collect(),
+            messages,
             topics: vec![],
             chats: vec![group()],
             users: self.users.values().cloned().collect(),
@@ -552,6 +586,14 @@ impl World {
                 self.listing(found)
             }
             f::messages::Search::CONSTRUCTOR_ID => self.listing(self.history.clone()),
+            f::messages::GetHistory::CONSTRUCTOR_ID => {
+                let r = call!(f::messages::GetHistory);
+                let own = self.messages.values().cloned().map(tl::enums::Message::Message);
+                let events = self.events.iter().map(|(id, a)| event(*id, ME, a.clone()));
+                let mut all: Vec<_> = own.chain(events).filter(|m| m.id() < r.offset_id).collect();
+                all.sort_by_key(|m| -m.id());
+                self.listing_of(all)
+            }
             f::users::GetUsers::CONSTRUCTOR_ID => {
                 let r = call!(f::users::GetUsers);
                 let l: Vec<_> =
@@ -1303,16 +1345,7 @@ impl Server {
     /// Delivers a full message, with the details of everyone involved.
     /// Delivers "X joined" (or left) in [`GROUP`].
     pub fn service(&self, id: i32, from: i64, action: tl::enums::MessageAction) {
-        let mut buf = vec![];
-        let mut b = |x: &[u8]| buf.extend_from_slice(x);
-        tl::types::MessageService::CONSTRUCTOR_ID.serialize(&mut b);
-        (1u32 << 8).serialize(&mut b);
-        id.serialize(&mut b);
-        tl::enums::Peer::User(tl::types::PeerUser { user_id: from }).serialize(&mut b);
-        tl::enums::Peer::Channel(tl::types::PeerChannel { channel_id: GROUP }).serialize(&mut b);
-        1i32.serialize(&mut b);
-        action.serialize(&mut b);
-        self.announce(tl::enums::Message::from_bytes(&buf).unwrap(), true, false);
+        self.announce(event(id, from, action), true, false);
     }
 
     pub fn full(&self, m: tl::types::Message) {

@@ -2,6 +2,7 @@ use std::fmt::Write;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use grammers_client::message::Message;
 use grammers_client::tl;
 use grammers_session::types::{PeerKind, PeerRef};
 
@@ -360,18 +361,31 @@ async fn del(c: &Ctx) -> Result<()> {
     c.delete_command().await
 }
 
+/// Whether a clean-up in `topic` may remove this message. Topics share one ID sequence, and
+/// `None` is "General".
+fn removable(m: &Message, topic: Option<i32>) -> bool {
+    // The message that starts a topic does not say that it belongs there, so it looks like one of
+    // "General". Without it the topic itself could be gone.
+    let start = matches!(m.action(), Some(tl::enums::MessageAction::TopicCreate(_)));
+    topic_of(m) == topic && !start
+}
+
 async fn purge(c: &Ctx) -> Result<()> {
-    let first = c.need_reply().await?.id();
+    let first = c.need_reply().await?;
     let chat = c.chat().await?;
     let topic = topic_of(&c.msg);
+    // A reply can reach into another chat or topic, whose IDs say nothing about where to start.
+    if first.peer_id() != c.msg.peer_id() || !removable(&first, topic) {
+        bail!("pesan yang di-reply harus dari topik yang sama");
+    }
+    let first = first.id();
     let mut ids = vec![];
     let mut it = c.app.client.iter_messages(chat).offset_id(c.msg.id());
     while let Some(m) = it.next().await? {
         if m.id() < first {
             break;
         }
-        // Topics share one ID sequence: leave the other topics alone.
-        if topic_of(&m) == topic {
+        if removable(&m, topic) {
             ids.push(m.id());
         }
         if ids.len() > MAX_PURGE {
@@ -391,7 +405,7 @@ async fn purgeme(c: &Ctx) -> Result<()> {
     while ids.len() < n
         && let Some(m) = it.next().await?
     {
-        if topic_of(&m) == topic {
+        if removable(&m, topic) {
             ids.push(m.id());
         }
     }

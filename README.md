@@ -389,7 +389,6 @@ lewat `App::send`, supaya tidak terbaca sebagai command. Untuk data pengirim pak
 `msg.sender()`: di PM, Telegram sering tidak menyertakannya.
 
 ## Tes
-
 `cargo test` juga menjalankan bot utuh terhadap server Telegram tiruan (`src/testserver.rs`), dengan
 enkripsi MTProto sungguhan lewat koneksi lokal. Tesnya lebih banyak menunggu daripada menghitung, jadi
 `RUST_TEST_THREADS=16 cargo test` jauh lebih cepat.

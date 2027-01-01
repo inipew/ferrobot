@@ -4,7 +4,7 @@ use std::io::Cursor;
 
 use crate::app::MARK;
 use crate::testserver::{
-    GROUP, LOG, ME, Server, document, in_group, message, replying, sticker_attribute,
+    GROUP, LOG, ME, Server, document, in_group, in_topic, message, replying, sticker_attribute,
 };
 
 const BUDI: i64 = 200;
@@ -570,6 +570,51 @@ async fn in_group_command(s: &Server, id: i32, text: &str) -> String {
     s.full(in_group(id, ME, text));
     s.until(text, |w| w.edits.len() > before).await;
     s.world.lock().unwrap().edits[before].clone()
+}
+
+/// Topic 100 starts between messages of "General", and all of them share one ID sequence.
+#[tokio::test]
+async fn purge_stays_in_its_topic() {
+    let s = start().await;
+    {
+        let mut w = s.world.lock().unwrap();
+        let created = grammers_client::tl::types::MessageActionTopicCreate {
+            title_missing: false,
+            title: "Jual beli".into(),
+            icon_color: 0,
+            icon_emoji_id: None,
+        };
+        w.events.insert(100, created.into());
+        for id in [90, 95, 103, 106] {
+            w.messages.insert(id, in_group(id, BUDI, "umum"));
+        }
+        for id in [101, 102, 104, 105] {
+            w.messages.insert(id, in_topic(in_group(id, BUDI, "topik"), 100, None));
+        }
+        w.messages.insert(107, in_topic(in_group(107, SARI, "topik lain"), 80, None));
+    }
+    let run = async |m: grammers_client::tl::types::Message| {
+        let before = edits(&s);
+        s.world.lock().unwrap().deleted.clear();
+        s.full(m);
+        s.until("purge", |w| w.edits.len() > before).await;
+        let w = s.world.lock().unwrap();
+        let mut gone = w.deleted.clone();
+        gone.sort();
+        (w.edits[before].clone(), gone)
+    };
+    let purge = |id| in_group(id, ME, ".purge");
+    // Just written in a topic: that is no reply, although Telegram marks it like one.
+    let (t, gone) = run(in_topic(purge(200), 100, None)).await;
+    assert!(t.contains("reply ke sebuah pesan") && gone.is_empty(), "{t}");
+    let (_, gone) = run(in_topic(purge(201), 100, Some(102))).await;
+    assert_eq!(gone, [102, 104, 105, 200]);
+    // "General": neither messages of a topic nor its beginning.
+    let (_, gone) = run(replying(purge(202), 90)).await;
+    assert_eq!(gone, [90, 95, 103, 106]);
+    // From one topic to a message of another.
+    let (t, gone) = run(in_topic(purge(203), 100, Some(90))).await;
+    assert!(t.contains("topik yang sama") && gone.is_empty(), "{t}");
 }
 
 #[tokio::test]
