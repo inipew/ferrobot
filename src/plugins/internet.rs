@@ -3,6 +3,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use grammers_client::media::Media;
+use serde::Deserialize;
 
 use super::files::{PROGRESS_EVERY, Part, fetch, progress};
 use crate::cmd;
@@ -65,8 +66,77 @@ impl Plugin for Internet {
     }
 }
 
+/// Without `results` if there is no such place.
+#[derive(Deserialize)]
+struct Places {
+    #[serde(default)]
+    results: Vec<Place>,
+}
+
+#[derive(Deserialize)]
+struct Place {
+    name: String,
+    admin1: Option<String>,
+    country: Option<String>,
+    latitude: f64,
+    longitude: f64,
+}
+
+/// Single values are `null` where the weather model has none.
+#[derive(Deserialize)]
+struct Forecast {
+    current: Current,
+    daily: Daily,
+}
+
+#[derive(Deserialize)]
+struct Current {
+    weather_code: Option<i64>,
+    temperature_2m: Option<f64>,
+    apparent_temperature: Option<f64>,
+    relative_humidity_2m: Option<f64>,
+    wind_speed_10m: Option<f64>,
+}
+
+/// One entry per day in each list.
+#[derive(Deserialize)]
+struct Daily {
+    time: Vec<String>,
+    weather_code: Vec<Option<i64>>,
+    temperature_2m_min: Vec<Option<f64>>,
+    temperature_2m_max: Vec<Option<f64>>,
+    precipitation_probability_max: Vec<Option<f64>>,
+}
+
+/// Without `query` if nothing was found.
+#[derive(Deserialize)]
+struct Articles {
+    #[serde(default)]
+    query: Pages,
+}
+
+#[derive(Deserialize, Default)]
+struct Pages {
+    #[serde(default)]
+    pages: Vec<Article>,
+}
+
+#[derive(Deserialize)]
+struct Article {
+    title: String,
+    extract: Option<String>,
+    fullurl: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Rate {
+    rate: f64,
+    date: String,
+}
+
 /// Meaning of the WMO weather codes.
-fn sky(code: i64) -> &'static str {
+fn sky(code: Option<i64>) -> &'static str {
+    let Some(code) = code else { return "🌡 Tidak diketahui" };
     match code {
         0 => "☀️ Cerah",
         1 => "🌤 Cerah berawan",
@@ -89,12 +159,10 @@ async fn weather(c: &Ctx) -> Result<()> {
     }
     let web = &c.app.web;
     let query = [("name", c.args.as_str()), ("count", "1"), ("language", "id")];
-    let found = web.json("https://geocoding-api.open-meteo.com/v1/search", &query).await?;
-    let place =
-        found["results"].get(0).with_context(|| format!("tidak ada tempat bernama {}", c.args))?;
-    let coordinate =
-        |k: &str| place[k].as_f64().map(|n| n.to_string()).context("jawaban server tidak dikenali");
-    let (lat, lon) = (coordinate("latitude")?, coordinate("longitude")?);
+    let found: Places = web.json("https://geocoding-api.open-meteo.com/v1/search", &query).await?;
+    let place = found.results.first();
+    let place = place.with_context(|| format!("tidak ada tempat bernama {}", c.args))?;
+    let (lat, lon) = (place.latitude.to_string(), place.longitude.to_string());
     let query = [
         ("latitude", lat.as_str()),
         ("longitude", &lon),
@@ -109,41 +177,35 @@ async fn weather(c: &Ctx) -> Result<()> {
         ("timezone", "auto"),
         ("forecast_days", "4"),
     ];
-    let v = web.json("https://api.open-meteo.com/v1/forecast", &query).await?;
+    let Forecast { current: now, daily } =
+        web.json("https://api.open-meteo.com/v1/forecast", &query).await?;
 
-    let part = |k: &str| place[k].as_str().filter(|s| !s.is_empty());
+    let parts = [Some(&place.name), place.admin1.as_ref(), place.country.as_ref()];
     let mut names: Vec<&str> =
-        [part("name"), part("admin1"), part("country")].into_iter().flatten().collect();
+        parts.into_iter().flatten().map(String::as_str).filter(|s| !s.is_empty()).collect();
     names.dedup();
-    let now = &v["current"];
-    let n = |x: &serde_json::Value| x.as_f64().map_or("?".into(), |n| format!("{n:.0}"));
+    let n = |x: Option<f64>| x.map_or("?".into(), |n| format!("{n:.0}"));
     let mut text = Text::new()
         .title(names.join(", "))
-        .line(sky(now["weather_code"].as_i64().unwrap_or(-1)))
+        .line(sky(now.weather_code))
         .field(
             "Suhu",
-            format!(
-                "{}°C, terasa {}°C",
-                n(&now["temperature_2m"]),
-                n(&now["apparent_temperature"])
-            ),
+            format!("{}°C, terasa {}°C", n(now.temperature_2m), n(now.apparent_temperature)),
         )
-        .field("Kelembapan", format!("{}%", n(&now["relative_humidity_2m"])))
-        .field("Angin", format!("{} km/jam", n(&now["wind_speed_10m"])))
+        .field("Kelembapan", format!("{}%", n(now.relative_humidity_2m)))
+        .field("Angin", format!("{} km/jam", n(now.wind_speed_10m)))
         .blank();
-    let day = &v["daily"];
-    for i in 1..4 {
-        let Some(d) = day["time"][i].as_str().and_then(|s| s.parse::<jiff::civil::Date>().ok())
-        else {
-            break;
-        };
+    let at = |list: &[Option<f64>], i: usize| n(list.get(i).copied().flatten());
+    // The first day is today.
+    for (i, day) in daily.time.iter().enumerate().skip(1) {
+        let d: jiff::civil::Date = day.parse().context("jawaban server tidak dikenali")?;
         text = text.line(format!(
             "{}: {} {}–{}°C, hujan {}%",
             day_name(d.weekday()),
-            sky(day["weather_code"][i].as_i64().unwrap_or(-1)),
-            n(&day["temperature_2m_min"][i]),
-            n(&day["temperature_2m_max"][i]),
-            n(&day["precipitation_probability_max"][i]),
+            sky(daily.weather_code.get(i).copied().flatten()),
+            at(&daily.temperature_2m_min, i),
+            at(&daily.temperature_2m_max, i),
+            at(&daily.precipitation_probability_max, i),
         ));
     }
     c.show(text.hint("Data: Open-Meteo.com")).await
@@ -172,18 +234,18 @@ async fn wiki(c: &Ctx) -> Result<()> {
         ("format", "json"),
         ("formatversion", "2"),
     ];
-    let v = c.app.web.json(&format!("https://{lang}.wikipedia.org/w/api.php"), &query).await?;
-    let page =
-        v["query"]["pages"].get(0).with_context(|| format!("tidak ada artikel tentang {title}"))?;
-    let extract = page["extract"].as_str().unwrap_or_default().trim();
-    let text =
-        Text::new().title(page["title"].as_str().unwrap_or(title)).line(if extract.is_empty() {
-            "(tanpa ringkasan)".into()
-        } else {
-            truncate(extract, 1200)
-        });
+    let found: Articles =
+        c.app.web.json(&format!("https://{lang}.wikipedia.org/w/api.php"), &query).await?;
+    let page = found.query.pages.first();
+    let page = page.with_context(|| format!("tidak ada artikel tentang {title}"))?;
+    let extract = page.extract.as_deref().unwrap_or_default().trim();
+    let text = Text::new().title(&page.title).line(if extract.is_empty() {
+        "(tanpa ringkasan)".into()
+    } else {
+        truncate(extract, 1200)
+    });
     let mut view = View::new(text);
-    if let Some(url) = page["fullurl"].as_str() {
+    if let Some(url) = &page.fullurl {
         view = view.keys(Keyboard::new().row([Button::url("📖 Baca selengkapnya", url)]));
     }
     c.show(view).await
@@ -233,15 +295,11 @@ async fn currency(c: &Ctx) -> Result<()> {
     }
     let (from, to) = (from.to_uppercase(), to.to_uppercase());
     let url = format!("https://api.frankfurter.dev/v2/rate/{from}/{to}");
-    let v = c.app.web.json(&url, &[]).await?;
-    let rate = v["rate"].as_f64().context("kurs itu tidak tersedia")?;
+    let Rate { rate, date } = c.app.web.json(&url, &[]).await?;
     let text = Text::new()
         .title(format!("💱 {} {from} = {} {to}", money(n), money(n * rate)))
         .line(format!("1 {from} = {} {to}", money(rate)))
-        .hint(format!(
-            "Kurs referensi {} dari Frankfurter, bukan kurs jual beli bank.",
-            v["date"].as_str().unwrap_or("")
-        ));
+        .hint(format!("Kurs referensi {date} dari Frankfurter, bukan kurs jual beli bank."));
     c.show(text).await
 }
 

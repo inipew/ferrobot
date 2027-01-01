@@ -20,11 +20,13 @@ pub const ALIAS: &str = "alias";
 /// Seconds after sending in which an edit can still start a command.
 const EDIT_WINDOW: i64 = 600;
 
-pub async fn on_update(app: Arc<App>, update: Update) {
+/// Not `async` itself: that would keep the whole update, which is several times as large as the
+/// message in it, until the message is dealt with.
+pub fn on_update(app: Arc<App>, update: Update) -> BoxFuture<'static, ()> {
     match update {
-        Update::NewMessage(m) => handle(app, m.into_inner()).await,
-        Update::MessageEdited(m) => edited(app, m.into_inner()).await,
-        _ => {}
+        Update::NewMessage(m) => Box::pin(handle(app, m.into_inner())),
+        Update::MessageEdited(m) => Box::pin(edited(app, m.into_inner())),
+        _ => Box::pin(async {}),
     }
 }
 
@@ -35,7 +37,7 @@ pub async fn handle(app: Arc<App>, msg: Message) {
         return;
     }
     if let Some(call) = find(&app, &msg, mine) {
-        return run(app, msg, mine, call).await;
+        return Box::pin(run(app, msg, mine, call)).await;
     }
 
     let ev = Event { app: &app, msg: &msg, mine };
@@ -86,7 +88,7 @@ async fn edited(app: Arc<App>, msg: Message) {
     let key = (msg.peer_id(), msg.id());
     let same = lock(&app.ran).iter().any(|(k, text)| *k == key && text == msg.text());
     if !same && let Some(call) = find(&app, &msg, true) {
-        run(app, msg, true, call).await;
+        Box::pin(run(app, msg, true, call)).await;
     }
 }
 
@@ -126,6 +128,7 @@ fn expand(target: &str, args: &str) -> (String, String) {
     (name.to_lowercase(), format!("{preset} {args}").trim().to_string())
 }
 
+/// To be boxed: it is large, and every update would take as much memory, command or not.
 async fn run(app: Arc<App>, msg: Message, mine: bool, call: Call) {
     debug!(command = call.name, "running");
     {

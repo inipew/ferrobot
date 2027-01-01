@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use grammers_client::media::{Attribute, Media};
 use grammers_client::message::InputMessage;
-use serde_json::Value;
+use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command as Process;
 
@@ -194,15 +194,37 @@ struct Found {
     url: Option<String>,
 }
 
-fn read_info(v: &Value) -> Option<Found> {
-    let text = |k: &str| v[k].as_str().filter(|s| !s.is_empty()).map(str::to_string);
-    Some(Found {
-        path: text("filepath")?.into(),
-        title: text("title").unwrap_or_else(|| "Tanpa judul".into()),
-        by: text("uploader"),
-        duration: v["duration"].as_f64().unwrap_or(0.0),
-        url: text("webpage_url").filter(|u| u.starts_with("http")),
-    })
+/// What yt-dlp prints about a finished download. Sites leave out what they do not know.
+#[derive(Deserialize)]
+struct Info {
+    filepath: PathBuf,
+    title: Option<String>,
+    uploader: Option<String>,
+    duration: Option<f64>,
+    webpage_url: Option<String>,
+}
+
+impl From<Info> for Found {
+    fn from(i: Info) -> Self {
+        let filled = |s: Option<String>| s.filter(|s| !s.is_empty());
+        Self {
+            path: i.filepath,
+            title: filled(i.title).unwrap_or_else(|| "Tanpa judul".into()),
+            by: filled(i.uploader),
+            duration: i.duration.unwrap_or(0.0),
+            url: i.webpage_url.filter(|u| u.starts_with("http")),
+        }
+    }
+}
+
+/// A search result. Removed and private videos have no title.
+#[derive(Deserialize)]
+struct Hit {
+    title: Option<String>,
+    uploader: Option<String>,
+    /// Not there for a live stream.
+    duration: Option<f64>,
+    url: Option<String>,
 }
 
 /// `P <done> <total>`; fields that are not known read `NA`.
@@ -232,7 +254,9 @@ async fn fetch(c: &Ctx, dir: &Path, what: &str, options: &[&str]) -> Result<Foun
         let (start, mut shown, mut found) = (Instant::now(), Instant::now(), None);
         while let Some(line) = lines.next_line().await? {
             if let Some(json) = line.strip_prefix("I ") {
-                found = serde_json::from_str(json).ok().as_ref().and_then(read_info);
+                let info: Info =
+                    serde_json::from_str(json).context("jawaban yt-dlp tidak dikenali")?;
+                found = Some(Found::from(info));
             } else if let Some((done, total)) = read_progress(&line)
                 && shown.elapsed() > PROGRESS_EVERY
             {
@@ -329,15 +353,12 @@ async fn search(c: &Ctx) -> Result<()> {
     }
     let mut text = Text::new().title(format!("🔎 {}", truncate(&c.args, 100)));
     let mut n = 0;
-    for v in String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-    {
-        let (Some(title), Some(url)) = (v["title"].as_str(), v["url"].as_str()) else { continue };
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let hit: Hit = serde_json::from_str(line).context("jawaban yt-dlp tidak dikenali")?;
+        let (Some(title), Some(url)) = (&hit.title, &hit.url) else { continue };
         n += 1;
-        let time =
-            v["duration"].as_f64().map(|d| fmt_duration(Duration::from_secs_f64(d.max(0.0))));
-        let by = v["uploader"].as_str().unwrap_or("?");
+        let time = hit.duration.map(|d| fmt_duration(Duration::from_secs_f64(d.max(0.0))));
+        let by = hit.uploader.as_deref().unwrap_or("?");
         text = text
             .line(raw(format!("{n}. {}", link(truncate(title, 100), url))))
             .line(format!("    {by} · {}", time.unwrap_or_else(|| "live".into())));
@@ -400,6 +421,17 @@ mod tests {
             complaint("WARNING: a\nERROR: [x] Video unavailable\n"),
             "[x] Video unavailable"
         );
-        assert!(read_info(&serde_json::json!({"title": "a"})).is_none());
+    }
+
+    #[test]
+    fn details_of_downloads() {
+        let read = |s: &str| serde_json::from_str::<Info>(s).map(Found::from);
+        let f = read(
+            r#"{"filepath": "/x/media.mp4", "title": "", "uploader": null, "duration": 12,
+            "webpage_url": "file:///x"}"#,
+        )
+        .unwrap();
+        assert_eq!((f.title.as_str(), f.by, f.duration, f.url), ("Tanpa judul", None, 12.0, None));
+        assert!(read(r#"{"title": "a"}"#).is_err());
     }
 }

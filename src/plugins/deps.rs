@@ -833,7 +833,7 @@ mod tests {
         use sha2::Digest;
         let hash: String = sha2::Sha256::digest(file).iter().map(|b| format!("{b:02x}")).collect();
         let path = format!("github.com/{repo}/releases/download/{tag}/{name}");
-        let v = serde_json::json!({"tag_name": tag, "assets": [{"name": name, "size": file.len(),
+        let v = serde_json::json!({"tag_name": tag, "html_url": "p", "body": null, "assets": [{"name": name, "size": file.len(),
             "digest": format!("sha256:{hash}"), "browser_download_url": format!("https://{path}")}]});
         let api = format!("api.github.com/repos/{repo}/releases/");
         vec![(api.leak(), 200, serde_json::to_vec(&v).unwrap()), (path.leak(), 200, file.to_vec())]

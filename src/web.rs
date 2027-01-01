@@ -6,6 +6,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use reqwest::redirect::Policy;
 use reqwest::{Client, Method, RequestBuilder, Response};
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::io::AsyncWriteExt;
 
@@ -83,9 +84,9 @@ impl Web {
     }
 
     /// `query` is encoded here; never paste user input into `url`.
-    pub async fn json(&self, url: &str, query: &[(&str, &str)]) -> Result<Value> {
+    pub async fn json<T: DeserializeOwned>(&self, url: &str, query: &[(&str, &str)]) -> Result<T> {
         let r = self.send(self.client.get(self.address(url)?).query(query)).await?;
-        read_json(r).await
+        serde_json::from_value(read_json(r).await?).context("jawaban server tidak dikenali")
     }
 
     /// The key goes into a header: addresses end up in logs.

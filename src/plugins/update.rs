@@ -241,8 +241,9 @@ mod tests {
     fn releases() {
         let of = |tag: &str, url: &str, digest: Value| {
             let v = serde_json::json!({"tag_name": tag, "html_url": "p", "body": "b", "assets": [
-                {"name": "lain"}, {"name": "x", "size": 5, "browser_download_url": url, "digest": digest}]});
-            read(Release::read(&v, "a/b"), "x").map_err(|e| e.to_string())
+                {"name": "lain", "size": 1, "browser_download_url": "u", "digest": null}, {"name": "x", "size": 5, "browser_download_url": url, "digest": digest}]});
+            read(Release::new(serde_json::from_value(v).unwrap(), "a/b"), "x")
+                .map_err(|e| e.to_string())
         };
         let url = "https://github.com/a/b/releases/download/v1.2.3/x";
         let r = of("v1.2.3", url, "sha256:AB".into()).unwrap();

@@ -4,7 +4,7 @@
 //! after they are made, several at once if they come quickly: waiting for the disk takes long
 //! on a phone, and must hold up neither the bot nor other readers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -33,6 +33,8 @@ struct Inner {
     wake: Condvar,
     /// One writer at a time, so that an older state never replaces a newer one.
     writing: Mutex<()>,
+    /// Entries already reported as unreadable. Some are asked for with every message.
+    unreadable: Mutex<BTreeSet<(String, String)>>,
 }
 
 #[derive(Default)]
@@ -44,6 +46,16 @@ struct State {
 }
 
 impl Inner {
+    /// A stored value as `T`. One that does not fit counts as missing, but not silently.
+    fn read<T: DeserializeOwned>(&self, ns: &str, key: &str, v: &Value) -> Option<T> {
+        // Without the error itself, which may quote the value: that can be private.
+        let value = T::deserialize(v).ok();
+        if value.is_none() && lock(&self.unreadable).insert((ns.into(), key.into())) {
+            error!("data {ns}/{key} tidak terbaca sebagai {}", std::any::type_name::<T>());
+        }
+        value
+    }
+
     fn write(&self) -> Result<()> {
         let _turn = lock(&self.writing);
         if !std::mem::take(&mut lock(&self.state).dirty) {
@@ -114,6 +126,7 @@ impl Store {
             state: Mutex::default(),
             wake: Condvar::new(),
             writing: Mutex::new(()),
+            unreadable: Mutex::default(),
         });
         let own = inner.clone();
         let writer = std::thread::Builder::new().name("store".into()).spawn(move || own.work())?;
@@ -146,7 +159,7 @@ impl Store {
     }
 
     pub fn get<T: DeserializeOwned>(&self, ns: &str, key: &str) -> Option<T> {
-        T::deserialize(self.lock().get(ns)?.get(key)?).ok()
+        self.inner.read(ns, key, self.lock().get(ns)?.get(key)?)
     }
 
     pub fn set<T: Serialize>(&self, ns: &str, key: &str, value: &T) -> Result<()> {
@@ -170,7 +183,7 @@ impl Store {
         {
             let mut d = self.lock();
             let old = d.get(ns).and_then(|m| m.get(key));
-            let mut value = old.and_then(|v| T::deserialize(v).ok()).unwrap_or_default();
+            let mut value = old.and_then(|v| self.inner.read(ns, key, v)).unwrap_or_default();
             change(&mut value);
             let value = serde_json::to_value(value)?;
             d.entry(ns.into()).or_default().insert(key.into(), value);
@@ -248,7 +261,7 @@ impl Store {
     /// Entries of such a namespace, by number. As text, 10 would come before 2.
     pub fn numbered<T: DeserializeOwned>(&self, ns: &str) -> Vec<(String, T)> {
         let d = self.lock();
-        let read = |(k, v): (&String, &Value)| Some((k.clone(), T::deserialize(v).ok()?));
+        let read = |(k, v): (&String, &Value)| Some((k.clone(), self.inner.read(ns, k, v)?));
         let mut all: Vec<_> = d.get(ns).into_iter().flatten().filter_map(read).collect();
         drop(d);
         all.sort_by_key(|(k, _)| k.parse().unwrap_or(u32::MAX));
@@ -265,7 +278,7 @@ impl Store {
             let mut d = self.lock();
             let Some(m) = d.get_mut(ns) else { return Ok(()) };
             let before = m.len();
-            m.retain(|k, v| T::deserialize(&*v).is_ok_and(|v| keep(k, v)));
+            m.retain(|k, v| self.inner.read(ns, k, v).is_some_and(|v| keep(k, v)));
             if m.len() == before {
                 return Ok(());
             }
@@ -328,6 +341,18 @@ mod tests {
         s.import(serde_json::from_str(old).unwrap()).unwrap();
         assert!(!s.has("myxl:acc", "62") && !s.has("purge", "a") && s.has("notes", "myxl"));
         assert!(!std::fs::read_to_string(&p).unwrap().contains("TOKEN"));
+    }
+
+    #[test]
+    fn unreadable_entries_are_noticed_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(dir.path().join("s.json")).unwrap();
+        s.set("a", "n", &"teks").unwrap();
+        assert_eq!((s.get::<u32>("a", "n"), s.get::<u32>("a", "n")), (None, None));
+        assert_eq!(s.get::<u32>("a", "tidak ada"), None);
+        let noticed = lock(&s.inner.unreadable).clone();
+        assert_eq!(noticed, BTreeSet::from([("a".into(), "n".into())]));
+        assert_eq!(s.get::<String>("a", "n").as_deref(), Some("teks"));
     }
 
     #[test]

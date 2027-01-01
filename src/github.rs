@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
-use serde_json::Value;
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::app::App;
@@ -18,7 +18,26 @@ pub struct Release {
     pub page: String,
     pub notes: String,
     repo: String,
-    assets: Value,
+    assets: Vec<File>,
+}
+
+/// A release as GitHub describes it.
+#[derive(Deserialize)]
+pub struct Reply {
+    tag_name: String,
+    html_url: String,
+    /// `null` for a release without notes.
+    body: Option<String>,
+    assets: Vec<File>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct File {
+    name: String,
+    size: u64,
+    browser_download_url: String,
+    /// `null` for files from before GitHub computed checksums.
+    digest: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -29,18 +48,14 @@ pub struct Asset {
     pub sha256: String,
 }
 
-fn text(v: &Value) -> String {
-    v.as_str().unwrap_or_default().to_string()
-}
-
 impl Release {
-    pub fn read(v: &Value, repo: &str) -> Self {
+    pub fn new(r: Reply, repo: &str) -> Self {
         Self {
-            tag: text(&v["tag_name"]),
-            page: text(&v["html_url"]),
-            notes: text(&v["body"]),
+            tag: r.tag_name,
+            page: r.html_url,
+            notes: r.body.unwrap_or_default(),
             repo: repo.into(),
-            assets: v["assets"].clone(),
+            assets: r.assets,
         }
     }
 
@@ -48,26 +63,25 @@ impl Release {
     pub async fn get(app: &App, repo: &str, tag: Option<&str>) -> Result<Self> {
         let which = tag.map_or("latest".into(), |t| format!("tags/{t}"));
         let url = format!("https://api.github.com/repos/{repo}/releases/{which}");
-        let v = app.web.json(&url, &[]).await.map_err(|e| match e.to_string() {
+        let reply = app.web.json(&url, &[]).await.map_err(|e| match e.to_string() {
             s if s.contains(" 404") => anyhow::anyhow!("belum ada rilis di github.com/{repo}"),
             _ => e.context("GitHub"),
         })?;
-        Ok(Self::read(&v, repo))
+        Ok(Self::new(reply, repo))
     }
 
     pub fn asset(&self, name: &str) -> Result<Asset> {
-        let files = self.assets.as_array().map(Vec::as_slice).unwrap_or_default();
-        let file = files.iter().find(|a| a["name"] == name);
+        let file = self.assets.iter().find(|a| a.name == name);
         let file = file.with_context(|| format!("rilis {} tidak punya {name}", self.tag))?;
-        let url = text(&file["browser_download_url"]);
+        let url = &file.browser_download_url;
         if !url.starts_with(&format!("https://github.com/{}/releases/download/", self.repo)) {
             bail!("alamat file di rilis {} tidak dikenal", self.tag);
         }
-        let sha256 = text(&file["digest"]).strip_prefix("sha256:").map(str::to_lowercase);
+        let sha256 = file.digest.as_deref().and_then(|d| d.strip_prefix("sha256:"));
         Ok(Asset {
-            url,
-            size: file["size"].as_u64().unwrap_or(0),
-            sha256: sha256.context("rilis itu tidak punya checksum")?,
+            url: url.clone(),
+            size: file.size,
+            sha256: sha256.context("rilis itu tidak punya checksum")?.to_lowercase(),
         })
     }
 }
