@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use grammers_client::message::InputMessage;
@@ -27,6 +27,28 @@ use crate::plugins::whisper;
 use crate::session::FileSession;
 use crate::ui::{CLOSE, View, plain, truncate};
 use crate::util::lock;
+
+/// How long the bot has for an answer, which normally takes a fraction of this.
+const ANSWER: Duration = Duration::from_millis(2500);
+
+/// A view on its way. Forgotten in any case, also when nobody waits for it anymore.
+struct Waiting<'a> {
+    all: &'a Mutex<HashMap<String, View>>,
+    query: String,
+}
+
+impl<'a> Waiting<'a> {
+    fn new(all: &'a Mutex<HashMap<String, View>>, query: String, view: View) -> Self {
+        lock(all).insert(query.clone(), view);
+        Self { all, query }
+    }
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        lock(self.all).remove(&self.query);
+    }
+}
 
 pub struct Assistant {
     pub client: Client,
@@ -181,6 +203,27 @@ impl Assistant {
             .copied()
     }
 
+    /// Has the account ask the bot for a view, which makes it an inline result.
+    async fn ask(
+        &self,
+        app: &App,
+        chat: PeerRef,
+        bot: PeerRef,
+        view: &View,
+    ) -> Result<tl::types::messages::BotResults> {
+        let query = format!("{:016x}", fastrand::u64(..));
+        let _waiting = Waiting::new(&self.pending, query.clone(), view.clone());
+        let ask = tl::functions::messages::GetInlineBotResults {
+            bot: bot.into(),
+            peer: chat.into(),
+            geo_point: None,
+            query,
+            offset: String::new(),
+        };
+        let tl::enums::messages::BotResults::Results(r) = app.client.invoke(&ask).await?;
+        Ok(r)
+    }
+
     /// Posts a view with buttons as the user. Returns the ID of the message.
     pub async fn show(
         &self,
@@ -191,20 +234,19 @@ impl Assistant {
     ) -> Result<Option<i32>> {
         view.keys.markup()?;
         let bot = self.peer(app).await?;
-        let query = format!("{:016x}", fastrand::u64(..));
-        lock(&self.pending).insert(query.clone(), view.clone());
-        let results = app
-            .client
-            .invoke(&tl::functions::messages::GetInlineBotResults {
-                bot: bot.into(),
-                peer: chat.into(),
-                geo_point: None,
-                query: query.clone(),
-                offset: String::new(),
-            })
-            .await;
-        lock(&self.pending).remove(&query);
-        let tl::enums::messages::BotResults::Results(r) = results?;
+        let start = Instant::now();
+        let r = match tokio::time::timeout(ANSWER, self.ask(app, chat, bot, view)).await {
+            Ok(r) => r?,
+            // Asking again would only prolong it.
+            Err(_) if crate::limits::last().is_some_and(|l| l.at >= start) => {
+                bail!("Telegram sedang membatasi")
+            }
+            // Right after a restart Telegram may have sent the question to the previous
+            // connection, and would take long to give up on it.
+            Err(_) => tokio::time::timeout(ANSWER * 2, self.ask(app, chat, bot, view))
+                .await
+                .context("bot asisten tidak menjawab")??,
+        };
         let id = r.results.first().context("bot asisten tidak menjawab")?.id();
         let random_id = fastrand::i64(..);
         let sent = app

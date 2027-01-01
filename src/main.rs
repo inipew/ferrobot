@@ -12,6 +12,7 @@ mod e2e_tests;
 mod github;
 mod groups;
 mod imaging;
+mod limits;
 mod login;
 mod logs;
 mod plugin;
@@ -134,6 +135,7 @@ fn start(mode: Mode, path: &std::path::Path) -> Result<Control> {
 fn connection(config: &Config) -> ConnectionParams {
     ConnectionParams {
         proxy_url: config.proxy.clone(),
+        retry_policy: Box::new(limits::Noticing::default()),
         app_version: env!("CARGO_PKG_VERSION").into(),
         ..Default::default()
     }

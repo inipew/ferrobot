@@ -1,5 +1,5 @@
 use std::fmt::Write;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use grammers_client::tl;
@@ -170,6 +170,15 @@ async fn ping(c: &Ctx) -> Result<()> {
     let late = c.app.now().timestamp().as_second() - c.msg.date().as_second();
     let late = (c.msg.edit_date().is_none() && late >= 2)
         .then(|| format!("\nTerlambat diterima: <code>{late} detik</code>"));
+    let limited =
+        crate::limits::last().filter(|l| l.at.elapsed() < Duration::from_secs(600)).map(|l| {
+            let ago = fmt_duration(l.at.elapsed());
+            let wait = fmt_duration(l.wait);
+            format!(
+                "\n⏳ Dibatasi Telegram {ago} lalu: tunggu <code>{wait}</code> ({})",
+                esc(l.request)
+            )
+        });
     let t = Instant::now();
     c.app.client.invoke(&tl::functions::help::GetNearestDc {}).await?;
     let rpc = t.elapsed();
@@ -177,10 +186,11 @@ async fn ping(c: &Ctx) -> Result<()> {
     c.say("🏓 …").await?;
     let edit = t.elapsed();
     c.say(format!(
-        "🏓 <b>Pong</b>\nRPC: <code>{} ms</code>\nEdit: <code>{} ms</code>{}",
+        "🏓 <b>Pong</b>\nRPC: <code>{} ms</code>\nEdit: <code>{} ms</code>{}{}",
         rpc.as_millis(),
         edit.as_millis(),
-        late.unwrap_or_default()
+        late.unwrap_or_default(),
+        limited.unwrap_or_default()
     ))
     .await
 }
