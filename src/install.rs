@@ -3,7 +3,6 @@
 //! May be run again at any time: it then replaces the program and keeps login and settings.
 //! Nothing is taken away from the folder that it was started from.
 
-use std::io::{IsTerminal, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -13,15 +12,14 @@ use anyhow::{Context, Result, bail};
 
 use crate::config::Config;
 use crate::plugins::deps;
-use crate::update;
 use crate::util::write_private;
+use crate::{setup, update};
 
 const HOME: &str = "/opt/ferrobot";
 const UNIT: &str = "/etc/systemd/system/ferrobot.service";
 const SERVICE: &str = "ferrobot";
 /// The service file names these places, too.
 const SERVICE_FILE: &str = include_str!("../deploy/ferrobot.service");
-const EXAMPLE: &str = include_str!("../config.example.toml");
 
 /// Runs a program to its end and returns what it printed.
 fn run(program: &str, args: &[&str]) -> Result<String> {
@@ -75,76 +73,6 @@ fn other_bot(service: &str) -> Option<String> {
     })
 }
 
-/// The config for the new place, where the data is always in `data`.
-fn adapt(config: &str) -> String {
-    let mut top = true;
-    let lines = config.lines().filter(|l| {
-        let l = l.trim_start();
-        top &= !l.starts_with('[');
-        let key = l.split('=').next().unwrap_or_default().trim();
-        !(top && key == "data_dir")
-    });
-    format!("data_dir = \"data\"\n{}\n", lines.collect::<Vec<_>>().join("\n"))
-}
-
-/// The example with the given values in it.
-fn fill(id: i32, hash: &str, token: &str) -> String {
-    let mut out = EXAMPLE.replacen("api_id = 0", &format!("api_id = {id}"), 1);
-    out = out.replacen("api_hash = \"\"", &format!("api_hash = \"{hash}\""), 1);
-    if !token.is_empty() {
-        out =
-            out.replacen("# bot_token = \"123456:ABC...\"", &format!("bot_token = \"{token}\""), 1);
-    }
-    out
-}
-
-fn ask(label: &str) -> Result<String> {
-    print!("{label}");
-    std::io::stdout().flush()?;
-    let mut line = String::new();
-    if std::io::stdin().read_line(&mut line)? == 0 {
-        bail!("pemasangan dibatalkan");
-    }
-    Ok(line.trim().to_string())
-}
-
-/// Asks until the answer makes sense.
-fn ask_for<T>(label: &str, read: impl Fn(&str) -> Option<T>) -> Result<T> {
-    loop {
-        match read(&ask(label)?) {
-            Some(v) => return Ok(v),
-            None => println!("  Itu tidak benar, coba lagi."),
-        }
-    }
-}
-
-fn is_hash(s: &str) -> bool {
-    s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-fn is_token(s: &str) -> bool {
-    s.split_once(':').is_some_and(|(id, key)| {
-        id.parse::<i64>().is_ok()
-            && key.len() > 20
-            && key.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-    })
-}
-
-fn ask_config() -> Result<String> {
-    if !std::io::stdin().is_terminal() {
-        bail!("config.toml belum ada. Jalankan di terminal, atau siapkan config.toml dulu");
-    }
-    println!("\nAmbil api_id dan api_hash di https://my.telegram.org/apps");
-    let id = ask_for("api_id: ", |s| s.parse().ok().filter(|n| *n > 0))?;
-    let hash = ask_for("api_hash: ", |s| is_hash(s).then(|| s.to_string()))?;
-    println!("Bot asisten membuat tombol bisa dipakai. Buat di @BotFather, lalu /setinline.");
-    let token = ask_for("bot_token (Enter untuk lewati): ", |s| {
-        (s.is_empty() || is_token(s)).then(|| s.to_string())
-    })?;
-    println!();
-    Ok(fill(id, &hash, &token))
-}
-
 /// Puts the program in place. Also works while the old one is running.
 fn place_program(from: &Path, to: &Path) -> Result<()> {
     if from == to {
@@ -177,15 +105,18 @@ pub fn install(config: &Path, login: impl FnOnce() -> Result<()>) -> Result<()> 
     if had_config {
         Config::load(&new_config)?;
     }
-    let text = match std::fs::read_to_string(config) {
-        _ if had_config => None,
-        Ok(t) => Some(t),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(ask_config()?),
-        Err(e) => return Err(e).with_context(|| format!("{} tidak bisa dibaca", config.display())),
-    };
-    let old_data: Option<PathBuf> = match (config.exists() && !had_config, &text) {
-        (true, _) => Some(Config::load(config)?.data_dir),
-        _ => None,
+    let (text, old_data) = match had_config {
+        true => (None, None),
+        false => {
+            let c = setup::read(config)?;
+            if !c.new {
+                Config::load(config)?;
+            }
+            let table = c.text.parse::<toml::Table>()?;
+            let data = table.get("data_dir").and_then(|v| v.as_str()).unwrap_or("data");
+            let data = PathBuf::from(data);
+            (Some(c.text), Some(data))
+        }
     };
     let signed_in = new_data.join("session.json").exists();
 
@@ -213,7 +144,9 @@ fn set_up(
     std::fs::DirBuilder::new().recursive(true).mode(0o750).create(home)?;
     place_program(update::exe()?, &home.join("ferrobot"))?;
     if let Some(text) = config {
-        write_private(&home.join("config.toml"), adapt(&text).as_bytes())?;
+        // The service keeps everything in one folder.
+        let text = setup::set(&text, "data_dir", "\"data\"");
+        write_private(&home.join("config.toml"), text.as_bytes())?;
     }
     let data = home.join("data");
     if let Some(old) = old_data.filter(|d| d.exists() && !data.exists()) {
@@ -276,6 +209,15 @@ fn set_up(
     Ok(())
 }
 
+/// How to start it at boot, where that is possible.
+pub fn hint() -> Option<String> {
+    let here = update::exe().ok()?;
+    let fits = !cfg!(target_os = "android")
+        && Path::new("/run/systemd/system").exists()
+        && !here.starts_with(HOME);
+    fits.then(|| format!("Supaya menyala sendiri saat boot: sudo {} install", here.display()))
+}
+
 pub fn uninstall() -> Result<()> {
     possible("uninstall")?;
     if !Path::new(UNIT).exists() {
@@ -295,30 +237,6 @@ pub fn uninstall() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn configs() {
-        let token = "123456:AAabcdefghijklmnopqrstuvwxyz-_12345";
-        let filled = fill(7, "0123456789abcdef0123456789abcdef", token);
-        let text = adapt(&filled);
-        let c: Config = toml::from_str(&text).unwrap();
-        assert_eq!((c.api_id, c.bot_token.as_deref()), (7, Some(token)));
-        assert_eq!(c.data_dir, Path::new("data"));
-        let c: Config = toml::from_str(&fill(7, "x", "")).unwrap();
-        assert_eq!(c.bot_token, None);
-
-        let moved =
-            adapt("api_id = 1\n data_dir= '/srv/x'\napi_hash = 'x'\n[ai]\nurl = 'a'\nmodel = 'b'");
-        let c: Config = toml::from_str(&moved).unwrap();
-        assert!(c.data_dir == Path::new("data") && c.ai.is_some());
-    }
-
-    #[test]
-    fn answers() {
-        assert!(is_hash("0123456789abcdef0123456789abcdef") && !is_hash("abc") && !is_hash(""));
-        assert!(is_token("123456:AAabcdefghijklmnopqrstuvwxyz-_12345"));
-        assert!(!is_token("123456") && !is_token("1:\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
-    }
 
     #[test]
     fn service_file_matches() {

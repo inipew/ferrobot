@@ -23,6 +23,7 @@ mod plugins;
 mod process;
 mod script;
 mod session;
+mod setup;
 mod store;
 mod tasks;
 #[cfg(test)]
@@ -134,6 +135,13 @@ fn main() -> Result<()> {
 }
 
 fn start(mode: Mode, path: &std::path::Path) -> Result<Control> {
+    if matches!(mode, Mode::Run | Mode::Login) {
+        let c = setup::read(path)?;
+        if c.new {
+            util::write_private(path, c.text.as_bytes())?;
+            println!("Disimpan di {}.", path.display());
+        }
+    }
     let config = Config::load(path)?;
     std::fs::create_dir_all(&config.data_dir)
         .with_context(|| format!("cannot create {}", config.data_dir.display()))?;
@@ -217,6 +225,12 @@ async fn connected(
     if !authorized {
         login::interactive(client, &config).await?;
         session.flush()?;
+        #[cfg(unix)]
+        if mode == Mode::Run
+            && let Some(hint) = install::hint()
+        {
+            println!("\n{hint}\n");
+        }
     }
     let user = link::patiently(OFFLINE, || client.get_me()).await?;
     let peer = user

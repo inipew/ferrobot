@@ -5,6 +5,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY src src
 COPY assets assets
 COPY scripts scripts
+COPY deploy deploy
 COPY config.example.toml ./
 # The caches stay on the machine that builds: after a change only Ferrobot itself compiles again.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \

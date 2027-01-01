@@ -119,8 +119,8 @@ impl Config {
     fn validate(&self) -> Result<()> {
         if self.api_id <= 0 || self.api_hash.is_empty() {
             bail!(
-                "api_id and api_hash are missing. Get them at https://my.telegram.org/apps, \
-                 then set them in config.toml or TG_API_ID / TG_API_HASH"
+                "api_id dan api_hash belum diisi. Ambil di https://my.telegram.org/apps, lalu isi di \
+                 config.toml atau TG_API_ID / TG_API_HASH"
             );
         }
         if self.prefix.is_alphanumeric() || self.prefix.is_whitespace() || self.prefix == '#' {

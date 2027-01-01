@@ -9,15 +9,13 @@ C/assembly ada di `ring`, untuk HTTPS.
 Program siap pakai ada di [Releases](https://github.com/inipew/ferrobot/releases): `x86_64` dan `aarch64`
 `linux-musl` untuk VPS, `aarch64-linux-android` untuk HP. Atau build sendiri seperti di bawah.
 
-1. Ambil `api_id` dan `api_hash` di <https://my.telegram.org/apps>.
-2. Siapkan config, lalu login:
-
 ```sh
-cp config.example.toml config.toml   # isi api_id dan api_hash
-cargo build --release
-./target/release/ferrobot login      # nomor, kode, password 2FA
-./target/release/ferrobot            # jalankan
+cargo build --release          # lewati kalau memakai program siap pakai
+./target/release/ferrobot      # tanya api_id, api_hash dan login, lalu langsung jalan
 ```
+
+`api_id` dan `api_hash` diambil di <https://my.telegram.org/apps>. Jawabannya disimpan di `config.toml`; pengaturan
+lain ada di `config.example.toml`. Bot berjalan selama terminalnya terbuka.
 
 ### Pasang ke sistem (VPS)
 
