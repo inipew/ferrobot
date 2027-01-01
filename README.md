@@ -90,6 +90,7 @@ Setiap orang dibatasi 20 pesan per menit. Mengganti `bot_token` ke bot lain bera
 | scripts | `eval` `paket` `install` `uninstall` `reload` |
 | shell | `sh` (mati secara default) |
 | status | `status` |
+| sysinfo | `sysinfo` |
 | update | `update` |
 | deps | `deps` |
 | backup | `backup` `restore` |
@@ -200,6 +201,9 @@ memasang sekarang juga, dan `.deps auto off` mematikan pemasangan otomatis.
 
 - `.status` memeriksa koneksi, bot asisten, RAM, disk, ffmpeg, yt-dlp, cookies, tesseract dan backup,
   lalu menyebutkan apa yang perlu dibenahi.
+- `.sysinfo` (atau `.sys`) menampilkan perangkat, OS, CPU, suhu, RAM, swap, disk, baterai dan jaringan.
+  `.sysinfo proses` menampilkan proses terberat. Yang tidak bisa dibaca tidak ditampilkan: Android tanpa
+  root menyembunyikan pemakaian CPU dan proses lain. IP dan hostname sengaja tidak ditampilkan.
 - `.backup auto tiap hari 03:00` (atau `on`, `tiap 12h`, `tiap senin 04:00`, `off`) mengirim backup ke
   chat log. 7 yang terakhir disimpan, dan dilewati kalau tidak ada perubahan. Backup manual dengan
   `.backup` tidak pernah dihapus.

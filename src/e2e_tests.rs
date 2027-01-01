@@ -1781,6 +1781,21 @@ async fn status_checks_everything() {
     }
 }
 
+#[tokio::test]
+async fn machine_info() {
+    let s = start().await;
+    let t = command(&s, 1, ".sysinfo").await;
+    println!("{t}");
+    assert!(
+        t.contains("Info mesin") && t.contains("Disk:") && t.contains(".sysinfo proses"),
+        "{t}"
+    );
+    let t = command(&s, 2, ".sys proses").await;
+    println!("{t}");
+    assert!(t.contains("Proses terberat") && t.contains("ferrobot"), "{t}");
+    assert!(command(&s, 3, ".sysinfo x").await.contains("pilihannya"));
+}
+
 async fn with_captcha() -> Server {
     let s = start().await.with_helper().await;
     let t = in_group_command(&s, 1, ".captcha on").await;

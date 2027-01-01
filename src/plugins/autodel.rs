@@ -16,8 +16,10 @@ const NS: &str = "autodel";
 const CHOICES: &str = "autodel:command";
 const DEFAULT: Duration = Duration::from_secs(30);
 /// Results that are looked at once. Nothing that someone may want to keep.
-const SMALL: &[&str] =
-    &["help", "ping", "alive", "status", "tasks", "cancel", "id", "deps", "alias", "autodel"];
+const SMALL: &[&str] = &[
+    "help", "ping", "alive", "status", "tasks", "cancel", "id", "deps", "alias", "autodel",
+    "sysinfo",
+];
 /// What the bot writes into a panel when its close button is pressed.
 const CLOSED: &str = "✖️ Ditutup";
 
