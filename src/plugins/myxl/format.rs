@@ -264,6 +264,31 @@ fn non_empty(s: &str, fallback: &str) -> String {
     if s.is_empty() { fallback.into() } else { s.into() }
 }
 
+
+/// The notification inbox, newest entries first as the API returns them.
+pub fn notifications(items: &[NotificationItem]) -> String {
+    let unread = items.iter().filter(|i| !i.is_read).count();
+    let mut b = String::from("🔔 <b>Notifikasi MyXL</b>\n");
+    if items.is_empty() {
+        b.push_str("\n<i>Tidak ada notifikasi.</i>\n");
+    }
+    for (i, item) in items.iter().take(15).enumerate() {
+        let status = if item.is_read { "Dibaca" } else { "Belum dibaca" };
+        b.push_str(&format!(
+            "\n{}. <b>{}</b> — {status}\n🕐 {}\n{}\n",
+            i + 1,
+            esc(item.brief_message.trim()),
+            esc(item.timestamp.trim()),
+            esc(item.full_message.trim())
+        ));
+    }
+    if items.len() > 15 {
+        b.push_str("\n… item lain tidak ditampilkan");
+    }
+    b.push_str(&format!("\nTotal: {} · Belum dibaca: {unread}", items.len()));
+    b
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

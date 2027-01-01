@@ -285,14 +285,22 @@ atau saldo sungguhan.
 - **QRIS:** setelah beli via QRIS, `.myxl qris` menampilkan tagihan aktif dan mengirim gambar QR
   (berlaku 5 menit). `.myxl qris cancel` menghapus tagihan tersimpan di bot (tidak membatalkan di
   operator).
+- **Notifikasi:** `.myxl notif` menampilkan kotak notifikasi MyXL (brief/detail, dibaca/belum),
+  `.myxl notif read` menandai semua dibaca.
+- **Peringatan kuota menipis:** `.myxl alert on` memantau semua akun tiap 30 menit dan memperingatkan
+  saat sisa data di bawah batas. `.myxl alert here` mengirim ke chat ini (default: chat log),
+  `.myxl alert threshold <gb>` mengatur batas (default 1 GB), `.myxl alert test` mengecek sekarang.
 - **Token:** `.myxl refresh` memperbarui sesi satu akun. `.myxl schedule on|off|status|interval
   <jam>|run` menjadwalkan refresh otomatis token semua akun (default tiap 6 jam) supaya sesi tidak
   kedaluwarsa.
+- **Menu tombol:** `.myxl` tanpa argumen membuka dashboard tombol — kuota, akun, notifikasi, favorit
+  (dengan tombol beli per paket) dan jadwal token — semuanya bisa dinavigasi tanpa mengetik ulang.
 
 Kunci API dan tanda tangan protokol ada di `src/plugins/myxl/crypto.rs`; ubah di sana kalau XL
 mengganti nilainya. File session dan token akun sama sensitifnya dengan login Telegram — jangan
-dibagikan. Subsistem notifikasi dan penjadwalan rumit milik versi Go (kirim peringatan ke banyak
-tujuan Telegram, riwayat run) tidak diikutkan; refresh terjadwal di atas menggantikan intinya.
+dibagikan. Kotak notifikasi, peringatan kuota menipis, dan menu tombol sudah diikutkan. Yang disederhanakan dari
+versi Go: pengaturan maintenance yang sangat rinci (timezone, jendela refresh, scope akun, riwayat run,
+routing notifikasi ke banyak tujuan) — diganti oleh `.myxl schedule` dan `.myxl alert` di atas.
 
 ## Internet
 

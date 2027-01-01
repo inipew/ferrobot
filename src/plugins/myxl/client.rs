@@ -478,6 +478,54 @@ impl Client {
         Ok(r.data["qr_code"].as_str().unwrap_or_default().to_string())
     }
 
+    /// MyXL's in-app notification inbox.
+    pub async fn notifications(&self, acc: &mut Account, refreshed: &mut bool) -> Result<Vec<NotificationItem>> {
+        let payload = json!({"access_token": acc.access_token});
+        let r = self
+            .execute_engsel(acc, Method::POST, "dashboard/api/v8/segments", payload, refreshed)
+            .await?;
+        ok(&r)?;
+        #[derive(serde::Deserialize)]
+        struct W {
+            notification: Inner,
+        }
+        #[derive(serde::Deserialize, Default)]
+        struct Inner {
+            #[serde(default)]
+            data: Vec<NotificationItem>,
+        }
+        let w: W = serde_json::from_value(r.data).context("notifications")?;
+        Ok(w.notification.data)
+    }
+
+    async fn read_notification(&self, acc: &mut Account, id: &str, refreshed: &mut bool) -> Result<()> {
+        let payload = json!({"is_enterprise": false, "lang": "en", "notification_id": id});
+        let r = self
+            .execute_engsel(acc, Method::POST, "api/v8/notification/detail", payload, refreshed)
+            .await?;
+        ok(&r)
+    }
+
+    /// Marks every unread notification read. Returns (read, failed).
+    pub async fn read_all_notifications(
+        &self,
+        acc: &mut Account,
+        items: &[NotificationItem],
+        refreshed: &mut bool,
+    ) -> (usize, usize) {
+        let (mut read, mut failed) = (0, 0);
+        for item in items {
+            if item.is_read || item.notification_id.trim().is_empty() {
+                continue;
+            }
+            match self.read_notification(acc, &item.notification_id, refreshed).await {
+                Ok(()) => read += 1,
+                Err(_) => failed += 1,
+            }
+        }
+        (read, failed)
+    }
+
     /// Purchase with main credit (pulsa).
     pub async fn settlement_balance(
         &self,

@@ -269,3 +269,27 @@ pub struct PendingIntent {
     /// Unix seconds, for the five-minute expiry.
     pub created_at: i64,
 }
+
+/// One entry in MyXL's in-app notification inbox.
+#[derive(serde::Deserialize, Default)]
+pub struct NotificationItem {
+    #[serde(default)]
+    pub notification_id: String,
+    #[serde(default)]
+    pub is_read: bool,
+    #[serde(default)]
+    pub brief_message: String,
+    #[serde(default)]
+    pub full_message: String,
+    #[serde(default)]
+    pub timestamp: String,
+}
+
+/// Per-account memory for the quota-low alerts, so the same warning is not repeated every check.
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+pub struct AlertState {
+    /// Whether the last check was already below the threshold.
+    pub low: bool,
+    /// Unix seconds of the last alert sent.
+    pub last: i64,
+}

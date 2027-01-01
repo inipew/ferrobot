@@ -5,6 +5,7 @@
 pub mod client;
 pub mod crypto;
 mod format;
+mod menu;
 mod repo;
 mod types;
 
@@ -13,7 +14,7 @@ use std::sync::{Arc, OnceLock};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use grammers_client::message::InputMessage;
-use grammers_session::types::PeerKind;
+use grammers_session::types::{PeerKind, PeerRef};
 
 use crate::app::App;
 use crate::ctx::{Ctx, split_first};
@@ -30,6 +31,11 @@ use types::*;
 const NS: &str = "myxl";
 /// Default hours between scheduled token refreshes.
 const DEFAULT_REFRESH_HOURS: i64 = 6;
+/// Seconds between quota-low checks.
+const ALERT_EVERY: i64 = 30 * 60;
+/// Warn when remaining data drops below this many MB.
+const DEFAULT_ALERT_MB: i64 = 1024;
+const ALERT_NS: &str = "myxl:alert";
 
 /// The one HTTP client, built on first use from the configured web proxy.
 fn http(app: &App) -> &'static Client {
@@ -50,6 +56,7 @@ fn refresh_lock() -> &'static Turns<String> {
 #[derive(Default)]
 pub struct MyXl {
     job: Single,
+    alert_job: Single,
 }
 
 fn masked(c: &Ctx) -> bool {
@@ -80,7 +87,7 @@ impl Plugin for MyXl {
     }
 
     fn actions(&self) -> Vec<(&'static str, ActionFn)> {
-        vec![action!("myxlbuy", press_confirm), action!("myxlq", press_quota)]
+        vec![action!("myxlbuy", press_confirm), action!("myxlq", press_quota), action!("myxlm", menu::press)]
     }
 
     async fn on_tick(&self, app: &Arc<App>) -> Result<()> {
@@ -90,9 +97,25 @@ impl Plugin for MyXl {
         }
         // Push the next run forward first, so a slow round cannot pile up.
         let _ = app.store.set(NS, "maint_next", &(now() + cfg.interval_hours * 3600));
-        let app = app.clone();
-        self.job.start("myxl refresh token", async move { refresh_all(&app).await });
+        let app2 = app.clone();
+        self.job.start("myxl refresh token", async move { refresh_all(&app2).await });
+        self.maybe_alert(app);
         Ok(())
+    }
+}
+
+impl MyXl {
+    /// Fires the quota-low check when it is due, on its own background job.
+    fn maybe_alert(&self, app: &Arc<App>) {
+        if !app.store.get::<bool>(NS, "alert_on").unwrap_or(false) {
+            return;
+        }
+        if now() < app.store.get::<i64>(NS, "alert_next").unwrap_or(0) {
+            return;
+        }
+        let _ = app.store.set(NS, "alert_next", &(now() + ALERT_EVERY));
+        let app = app.clone();
+        self.alert_job.start("myxl quota alert", async move { check_alerts(&app).await });
     }
 }
 
@@ -102,11 +125,14 @@ async fn handle_myxl(c: &Ctx) -> Result<()> {
     let (sub, rest) = split_first(&c.args);
     let args: Vec<&str> = rest.split_whitespace().collect();
     match sub.to_lowercase().as_str() {
-        "" | "menu" => menu(c).await,
+        "" | "menu" => menu::open(c).await,
+        "help" => help(c).await,
+        "notif" | "notifications" => notif(c, &args).await,
         "login" => login(c, &args).await,
         "otp" => otp(c, &args).await,
         "refresh" => refresh_token(c, &args).await,
         "schedule" | "jadwal" => schedule(c, &args).await,
+        "alert" | "alerts" | "peringatan" => alert_cmd(c, &args).await,
         "accounts" | "list" => accounts(c).await,
         "use" | "switch" => use_account(c, &args).await,
         "alias" => set_alias(c, &args).await,
@@ -135,7 +161,7 @@ async fn handle_beli(c: &Ctx) -> Result<()> {
     buy(c, &args).await
 }
 
-async fn menu(c: &Ctx) -> Result<()> {
+async fn help(c: &Ctx) -> Result<()> {
     let p = c.app.config.prefix;
     let text = Text::new()
         .title("📱 MyXL")
@@ -146,6 +172,7 @@ async fn menu(c: &Ctx) -> Result<()> {
         .line(raw(format!("• <code>{p}myxl accounts</code> / <code>use</code> / <code>alias</code> / <code>del</code>")))
         .line(raw(format!("• <code>{p}myxl refresh</code> — perbarui token")))
         .line(raw(format!("• <code>{p}myxl schedule on|off|status|interval &lt;jam&gt;</code>")))
+        .line(raw(format!("• <code>{p}myxl alert on|off|here|threshold &lt;gb&gt;|status</code>")))
         .line(raw(format!("• <code>{p}myxl family &lt;family_code&gt;</code> — cari paket")))
         .line(raw(format!("• <code>{p}myxl paket &lt;option_code&gt;</code> — detail")))
         .line(raw(format!("• <code>{p}myxl saved [list|add|del|buy]</code> — favorit")))
@@ -372,6 +399,40 @@ async fn saved(c: &Ctx, args: &[&str]) -> Result<()> {
     }
 }
 
+async fn notif(c: &Ctx, args: &[&str]) -> Result<()> {
+    let db = Db::new(&c.app.store);
+    let mut acc = db.active().context("tidak ada akun aktif")?;
+    if !acc.authenticated() {
+        bail!("akun belum login");
+    }
+    c.say("Mengambil notifikasi…").await?;
+    let client = http(&c.app);
+    let mut refreshed = false;
+    if matches!(args.first().map(|s| s.to_lowercase()).as_deref(), Some("read" | "baca")) {
+        let items = client.notifications(&mut acc, &mut refreshed).await;
+        let items = match items {
+            Ok(i) => i,
+            Err(e) => {
+                persist_if_refreshed(&db, acc, refreshed);
+                return Err(e);
+            }
+        };
+        let (read, failed) = client.read_all_notifications(&mut acc, &items, &mut refreshed).await;
+        persist_if_refreshed(&db, acc, refreshed);
+        let extra = if failed > 0 { format!(", {failed} gagal") } else { String::new() };
+        return c.say(format!("📖 {read} notifikasi ditandai dibaca{extra}.")).await;
+    }
+    let items = client.notifications(&mut acc, &mut refreshed).await;
+    persist_if_refreshed(&db, acc, refreshed);
+    let kb = Keyboard::new()
+        .row([
+            Button::call("📖 Tandai semua dibaca", "myxlm", "notifread"),
+            Button::call("🔄 Muat ulang", "myxlm", "notif"),
+        ])
+        .close();
+    c.show(View::html(format::notifications(&items?)).keys(kb)).await
+}
+
 // --- purchase ---
 
 async fn buy(c: &Ctx, args: &[&str]) -> Result<()> {
@@ -386,7 +447,7 @@ async fn buy(c: &Ctx, args: &[&str]) -> Result<()> {
             .await;
     };
     let db = Db::new(&c.app.store);
-    let mut acc = db.active().context("tidak ada akun aktif")?;
+    let acc = db.active().context("tidak ada akun aktif")?;
     let option_code = code.to_string();
 
     let mut method = "balance".to_string();
@@ -409,19 +470,35 @@ async fn buy(c: &Ctx, args: &[&str]) -> Result<()> {
     }
 
     c.say("Menyiapkan pembelian…").await?;
+    let view = make_confirm_view(&c.app, &acc.msisdn, &option_code, method, overwrite, wallet, masked(c)).await?;
+    c.show(view).await
+}
+
+/// Resolves the package, stores the pending intent, and returns the confirmation screen with its
+/// Confirm/Cancel buttons. Shared by the `buy` command and the favourites menu.
+async fn make_confirm_view(
+    app: &Arc<App>,
+    msisdn: &str,
+    lookup_code: &str,
+    method: String,
+    overwrite: Option<i64>,
+    wallet: String,
+    mask: bool,
+) -> Result<View> {
+    let db = Db::new(&app.store);
+    let mut acc = db.get(msisdn).context("akun tidak ditemukan")?;
     let mut refreshed = false;
-    let details = http(&c.app).package_details(&mut acc, &option_code, &mut refreshed).await;
+    let details = http(app).package_details(&mut acc, lookup_code, &mut refreshed).await;
     persist_if_refreshed(&db, acc.clone(), refreshed);
     let details = details.context("gagal memuat detail paket")?;
     let opt = details.package_option.context("paket tidak ditemukan")?;
     if details.token_confirmation.is_empty() {
         bail!("token konfirmasi paket tidak tersedia");
     }
-
     let intent = PendingIntent {
         msisdn: acc.msisdn.clone(),
         option_code: opt.package_option_code.clone(),
-        lookup_code: option_code,
+        lookup_code: lookup_code.to_string(),
         method,
         wallet_number: wallet,
         quoted_price: opt.price as i64,
@@ -432,7 +509,7 @@ async fn buy(c: &Ctx, args: &[&str]) -> Result<()> {
     let id = crypto::uuid().replace('-', "").chars().take(16).collect::<String>();
     db.put_intent(&id, &intent)?;
     let kb = Keyboard::new().row([Button::call("✅ Konfirmasi", "myxlbuy", &id), Button::call("✖️ Batal", CLOSE, "")]);
-    c.show(View::html(format::confirmation(&intent, masked(c))).keys(kb)).await
+    Ok(View::html(format::confirmation(&intent, mask)).keys(kb))
 }
 
 /// The owner pressed "Konfirmasi": re-check the price, reserve, and settle.
@@ -699,8 +776,14 @@ async fn schedule(c: &Ctx, args: &[&str]) -> Result<()> {
 }
 
 async fn run_refresh_now(c: &Ctx) -> Result<()> {
-    let db = Db::new(&c.app.store);
-    let client = http(&c.app);
+    let (ok, fail) = refresh_accounts(&c.app).await;
+    c.say(format!("🔄 Token diperbarui: {ok} berhasil, {fail} gagal.")).await
+}
+
+/// Refreshes the token of every logged-in account. Returns (ok, failed).
+pub(super) async fn refresh_accounts(app: &Arc<App>) -> (usize, usize) {
+    let db = Db::new(&app.store);
+    let client = http(app);
     let (mut ok, mut fail) = (0, 0);
     for mut acc in db.list() {
         if !acc.authenticated() {
@@ -715,24 +798,113 @@ async fn run_refresh_now(c: &Ctx) -> Result<()> {
             Err(_) => fail += 1,
         }
     }
-    c.say(format!("🔄 Token diperbarui: {ok} berhasil, {fail} gagal.")).await
+    (ok, fail)
 }
 
 async fn refresh_all(app: &Arc<App>) -> Result<()> {
     let db = Db::new(&app.store);
-    let client = http(app);
     let _ = db.prune_qris();
     let _ = db.prune_intents();
+    refresh_accounts(app).await;
+    Ok(())
+}
+
+async fn alert_cmd(c: &Ctx, args: &[&str]) -> Result<()> {
+    let s = &c.app.store;
+    match args.first().copied().unwrap_or("status") {
+        "on" | "enable" => {
+            s.set(NS, "alert_on", &true)?;
+            s.set(NS, "alert_next", &now())?;
+        }
+        "off" | "disable" => {
+            s.set(NS, "alert_on", &false)?;
+        }
+        "here" | "sini" => {
+            let peer = c.chat().await?;
+            s.set(NS, "alert_chat", &peer)?;
+        }
+        "log" => {
+            s.remove(NS, "alert_chat")?;
+        }
+        "threshold" | "batas" => {
+            let gb: f64 = args
+                .get(1)
+                .and_then(|v| v.parse().ok())
+                .filter(|g: &f64| *g > 0.0 && *g <= 1000.0)
+                .context("batas dalam GB, misalnya 1 atau 0.5")?;
+            s.set(NS, "alert_threshold_mb", &((gb * 1024.0) as i64))?;
+        }
+        "test" | "cek" => {
+            c.say("Mengecek kuota semua akun…").await?;
+            check_alerts(&c.app).await?;
+            return c.say("✅ Pengecekan selesai. Peringatan terkirim jika ada yang menipis.").await;
+        }
+        "status" => {}
+        _ => bail!("pakai: alert on|off|here|log|threshold <gb>|status|test"),
+    }
+    let on = s.get::<bool>(NS, "alert_on").unwrap_or(false);
+    let mb = s.get::<i64>(NS, "alert_threshold_mb").unwrap_or(DEFAULT_ALERT_MB);
+    let to = if s.get::<PeerRef>(NS, "alert_chat").is_some() { "chat ini (khusus)" } else { "chat log" };
+    let t = Text::new()
+        .title("⚠️ Peringatan Kuota Menipis")
+        .blank()
+        .switch("Aktif", on)
+        .field("Batas", format::bytes(mb as f64 * 1024.0 * 1024.0))
+        .field("Dikirim ke", to)
+        .field("Diperiksa", "tiap 30 menit")
+        .blank()
+        .line(raw(format!("<i>Atur tujuan: <code>{p}myxl alert here</code>. Atur batas: <code>{p}myxl alert threshold 2</code>.</i>", p = c.app.config.prefix)));
+    c.show(t).await
+}
+
+/// Checks every account's data quota and warns once when it drops below the threshold.
+async fn check_alerts(app: &Arc<App>) -> Result<()> {
+    let db = Db::new(&app.store);
+    let threshold_mb = app.store.get::<i64>(NS, "alert_threshold_mb").unwrap_or(DEFAULT_ALERT_MB);
+    let threshold = threshold_mb as f64 * 1024.0 * 1024.0;
+    let client = http(app);
     for mut acc in db.list() {
         if !acc.authenticated() {
             continue;
         }
-        let _turn = refresh_lock().wait(acc.msisdn.clone()).await;
-        if client.refresh(&mut acc).await.is_ok() {
-            let _ = db.save(acc, false);
+        let mut refreshed = false;
+        let quota = client.quota(&mut acc, &mut refreshed).await;
+        persist_if_refreshed(&db, acc.clone(), refreshed);
+        let Ok(q) = quota else { continue };
+        let remaining: f64 = q
+            .quotas
+            .iter()
+            .flat_map(|p| &p.benefits)
+            .filter(|b| b.data_type.eq_ignore_ascii_case("DATA") || b.total > 1000.0)
+            .map(|b| b.remaining)
+            .sum();
+        let low = remaining < threshold;
+        let mut st: AlertState = app.store.get(ALERT_NS, &acc.msisdn).unwrap_or_default();
+        if low && (!st.low || now() - st.last > 12 * 3600) {
+            let text = format!(
+                "⚠️ <b>Kuota MyXL menipis</b>
+Nomor: <code>{}</code>
+Sisa data: <b>{}</b> (batas {})",
+                esc(&acc.msisdn),
+                format::bytes(remaining),
+                format::bytes(threshold)
+            );
+            send_alert(app, &text).await;
+            st.last = now();
         }
+        st.low = low;
+        let _ = app.store.set(ALERT_NS, &acc.msisdn, &st);
     }
     Ok(())
+}
+
+async fn send_alert(app: &Arc<App>, text: &str) {
+    if let Some(peer) = app.store.get::<PeerRef>(NS, "alert_chat")
+        && app.send(peer, None, text, None).await.is_ok()
+    {
+        return;
+    }
+    let _ = app.log(text).await;
 }
 
 // --- method parsing ---
