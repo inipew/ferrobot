@@ -4,10 +4,14 @@
 //! turns what arrives into ordinary text with formatting, for everything that reads messages.
 //! In the other direction [`Rich`] is built from Markdown.
 
+use base64::Engine;
 use grammers_client::message::{InputRichMessage, Message};
 use grammers_client::parsers::parse_html_message;
-use grammers_client::tl::{self, enums::PageBlock as B, enums::RichText as T, types as t};
+use grammers_client::tl::{
+    self, Deserializable, Serializable, enums::PageBlock as B, enums::RichText as T, types as t,
+};
 
+use super::Keyboard;
 use crate::util::{MAX_MESSAGE, esc, utf16_len};
 
 /// Limits of Telegram.
@@ -24,6 +28,71 @@ pub struct Rich {
 impl Rich {
     pub fn markdown(markdown: &str) -> Self {
         Self { blocks: super::markdown::blocks(markdown) }
+    }
+
+    /// The content of a message that arrived. What only its sender can send again, like
+    /// pictures, becomes text.
+    pub fn received(m: &Message) -> Option<Self> {
+        let Some(tl::enums::RichMessage::Message(r)) = m.rich_message() else { return None };
+        Some(Self { blocks: r.blocks.clone() }.map(&|s| s))
+    }
+
+    /// For the store, see `decode`.
+    pub fn encode(&self) -> String {
+        base64::engine::general_purpose::STANDARD.encode(self.blocks.to_bytes())
+    }
+
+    /// Nothing if it was written in a form that Telegram has since changed.
+    pub fn decode(s: &str) -> Option<Self> {
+        let bytes = base64::engine::general_purpose::STANDARD.decode(s).ok()?;
+        Some(Self { blocks: Vec::<B>::from_bytes(&bytes).ok()? })
+    }
+
+    pub fn has_table(&self) -> bool {
+        self.blocks.iter().any(|b| matches!(b, B::Table(_)))
+    }
+
+    /// Changes every text in it, given and returned as HTML.
+    pub fn map(mut self, f: &dyn Fn(String) -> String) -> Self {
+        self.blocks.iter_mut().for_each(|b| edit(b, f));
+        self.blocks.retain(|b| !matches!(b, B::Paragraph(p) if p.text == T::TextEmpty));
+        self
+    }
+
+    /// The parts between the paragraphs that hold only `mark`.
+    pub fn split(&self, mark: &str) -> Vec<Self> {
+        let is_mark = |b: &B| matches!(b, B::Paragraph(p) if words(&p.text).trim() == mark);
+        let parts = self.blocks.split(is_mark).filter(|p| !p.is_empty());
+        parts.map(|p| Self { blocks: p.to_vec() }).collect()
+    }
+
+    /// Puts several together with such paragraphs in between.
+    pub fn join(parts: impl IntoIterator<Item = Self>, mark: &str) -> Self {
+        let mut all = Self::default();
+        for p in parts {
+            if !all.blocks.is_empty() {
+                all.blocks.push(paragraph(plain(mark)));
+            }
+            all.blocks.extend(p.blocks);
+        }
+        all
+    }
+
+    /// Takes `[[Label | https://...]]` out of its paragraphs.
+    pub fn extract(self) -> (Self, Keyboard) {
+        let (mut out, mut keys) = (Self::default(), Keyboard::new());
+        for b in self.blocks {
+            if let B::Paragraph(p) = &b {
+                let (html, found) = Keyboard::extract(&inline(&p.text));
+                if !found.is_empty() {
+                    keys = keys.join(found);
+                    out = out.line(&html);
+                    continue;
+                }
+            }
+            out.blocks.push(b);
+        }
+        (out, keys)
     }
 
     fn push(mut self, b: impl Into<B>) -> Self {
@@ -196,6 +265,57 @@ fn from_html(html: &str) -> T {
 
 pub(super) fn paragraph(text: T) -> B {
     t::PageBlockParagraph { text }.into()
+}
+
+/// Passes every text through `f`. Kinds of blocks that we do not build ourselves become
+/// paragraphs.
+fn edit(b: &mut B, f: &dyn Fn(String) -> String) {
+    let text = |x: &mut T| *x = from_html(&f(inline(x)));
+    match b {
+        B::Divider => {}
+        B::Paragraph(x) => text(&mut x.text),
+        B::Heading1(x) => text(&mut x.text),
+        B::Heading2(x) => text(&mut x.text),
+        B::Heading3(x) => text(&mut x.text),
+        B::Heading4(x) => text(&mut x.text),
+        B::Heading5(x) => text(&mut x.text),
+        B::Heading6(x) => text(&mut x.text),
+        B::Preformatted(x) => x.text = plain(&super::plain(&f(inline(&x.text)))),
+        B::Math(_) => {}
+        B::Blockquote(x) => {
+            text(&mut x.text);
+            text(&mut x.caption);
+        }
+        B::BlockquoteBlocks(x) => {
+            x.blocks.iter_mut().for_each(|b| edit(b, f));
+            text(&mut x.caption);
+        }
+        B::Details(x) => {
+            text(&mut x.title);
+            x.blocks.iter_mut().for_each(|b| edit(b, f));
+        }
+        B::List(x) => x.items.iter_mut().for_each(|i| match i {
+            tl::enums::PageListItem::Text(i) => text(&mut i.text),
+            tl::enums::PageListItem::Blocks(i) => i.blocks.iter_mut().for_each(|b| edit(b, f)),
+        }),
+        B::OrderedList(x) => x.items.iter_mut().for_each(|i| match i {
+            tl::enums::PageListOrderedItem::Text(i) => text(&mut i.text),
+            tl::enums::PageListOrderedItem::Blocks(i) => {
+                i.blocks.iter_mut().for_each(|b| edit(b, f))
+            }
+        }),
+        B::Table(x) => {
+            text(&mut x.title);
+            for tl::enums::PageTableRow::Row(r) in &mut x.rows {
+                for tl::enums::PageTableCell::Cell(c) in &mut r.cells {
+                    if let Some(x) = &mut c.text {
+                        text(x);
+                    }
+                }
+            }
+        }
+        other => *other = paragraph(from_html(&f(block(other, 0)))),
+    }
 }
 
 fn prepend(text: &mut T, s: &str) {
@@ -542,6 +662,30 @@ mod tests {
         let r = Rich::markdown("halo").icon("🤖").headline("❓ x<y");
         assert_eq!(r.html(), "<b>❓ x&lt;y</b>\n\n🤖 halo");
         assert_eq!(Rich::markdown("# A").icon("🤖").html(), "🤖\n\n<b>A</b>");
+    }
+
+    #[test]
+    fn stored_and_filled_in() {
+        let md = "# Halo {name}\n\n| {name} | b |\n|--|--|\n| c | **{name}** |\n\n> q\n\n```\n{name}\n```\n1. a\n   - b";
+        let r = Rich::markdown(md);
+        let r2 = Rich::decode(&r.encode()).unwrap();
+        assert_eq!(r, r2);
+        assert_eq!(Rich::decode("AAAA"), None);
+        assert_eq!(r2.clone().map(&|s| s), r2, "nothing of our own gets lost");
+        let html = r2.map(&|s| s.replace("{name}", "&lt;Budi&gt;")).html();
+        assert_eq!(html.matches("&lt;Budi&gt;").count(), 4, "{html}");
+        assert!(!html.contains("{name}"));
+    }
+
+    #[test]
+    fn variants_and_buttons() {
+        let r =
+            Rich::join(["# a", "b\n\n[[Situs | https://a.b]] [[X | y]]"].map(Rich::markdown), "%");
+        let parts = r.split("%");
+        assert_eq!(parts.len(), 2);
+        let (rest, keys) = parts[1].clone().extract();
+        assert_eq!(rest.html(), "b\n\n[[X | y]]");
+        assert!(keys.links().contains("Situs") && !keys.links().contains('y'));
     }
 
     #[test]

@@ -663,6 +663,12 @@ impl World {
                     })
                     .to_bytes());
                 }
+                if let Some(x) = r.rich_message {
+                    if self.no_rich {
+                        return Err("PREMIUM_ACCOUNT_REQUIRED");
+                    }
+                    self.rich.push(("akun", stored(x)));
+                }
                 self.sent(&r.peer, r.message, None, r.random_id)
             }
             f::messages::SendMedia::CONSTRUCTOR_ID => {

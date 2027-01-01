@@ -26,6 +26,27 @@ fn tags(e: &E) -> Option<(String, &'static str)> {
     }
 }
 
+/// The formatting of what comes after the first `skip` units of a text.
+pub fn after(entities: &[E], skip: i32) -> Vec<E> {
+    let one = |e: &E| {
+        macro_rules! moved {
+            ($($kind:ident)*) => {
+                match e {
+                    $(E::$kind(x) => {
+                        let mut x = x.clone();
+                        x.offset -= skip;
+                        E::$kind(x)
+                    })*
+                    _ => return None,
+                }
+            };
+        }
+        let moved = moved!(Bold Italic Underline Strike Code Pre Blockquote TextUrl MentionName);
+        (moved.offset() >= 0).then_some(moved)
+    };
+    entities.iter().filter_map(one).collect()
+}
+
 /// Text and formatting of a message as HTML. The one in grammers does not escape the text, so
 /// `a < b` or a literal `<b>` would come back as something else.
 pub fn to_html(text: &str, entities: &[E]) -> String {

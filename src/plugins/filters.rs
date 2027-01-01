@@ -5,15 +5,13 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, bail};
 use async_trait::async_trait;
 
-use super::content::Content;
+use super::content::{Content, DELETE};
 use crate::cmd;
 use crate::ctx::Ctx;
 use crate::plugin::{Command, Event, Flow, Plugin};
 use crate::ui::{Text, code};
 use crate::util::{esc, lock};
 
-/// Marker in an answer that removes the message it answers.
-const DELETE: &str = "{hapus}";
 /// Keeps two auto-responders from talking to each other forever.
 const COOLDOWN: Duration = Duration::from_secs(10);
 
@@ -83,8 +81,7 @@ impl Plugin for Filters {
             return Ok(Flow::Continue);
         };
         // Before the cooldown: every matching message has to go, not just the first.
-        if content.html.contains(DELETE) {
-            content.html = content.html.replace(DELETE, "").trim().to_string();
+        if content.take(DELETE) {
             ev.msg.delete().await?;
             if content.html.is_empty() && content.media.is_none() {
                 return Ok(Flow::Stop);

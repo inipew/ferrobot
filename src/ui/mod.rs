@@ -19,7 +19,7 @@ mod markdown;
 mod rich;
 mod text;
 
-pub use entities::{to_html, to_markdown};
+pub use entities::{after, to_html, to_markdown};
 pub use keys::{Button, CLOSE, Keyboard};
 pub use markdown::from_markdown;
 pub use rich::{Rich, complete, flatten, is_partial};

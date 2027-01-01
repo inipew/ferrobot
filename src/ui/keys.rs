@@ -84,6 +84,11 @@ impl Keyboard {
         self.row([Button::call("✖️ Tutup", CLOSE, "")])
     }
 
+    pub fn join(mut self, other: Self) -> Self {
+        self.rows.extend(other.rows);
+        self
+    }
+
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }

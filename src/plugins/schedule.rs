@@ -104,9 +104,10 @@ async fn schedule(c: &Ctx) -> Result<()> {
         bail!("pengulangan paling cepat tiap 1h");
     }
     let mut content = Content::capture(c, text).await?;
-    if !text.is_empty() {
+    if !text.is_empty() && c.reply().await?.is_some() {
         // With a reply and a text, the text becomes the caption.
         content.html = esc(text);
+        content.rich = None;
     }
     let shown = when::show(at, &c.app.now());
     let chat = c.chat().await?;

@@ -1,13 +1,13 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
 use grammers_client::media::Media;
-use grammers_client::message::{InputMessage, Message};
+use grammers_client::message::{InputMessage, InputRichMessage, Message};
 use grammers_client::parsers::parse_html_message;
 use grammers_client::peer::{Peer, User};
 use grammers_client::{Client, InvocationError, tl};
@@ -336,12 +336,23 @@ impl App {
 
     /// Shows a view in a chat, with real buttons if there is a helper bot and the chat allows it.
     pub async fn present(&self, chat: PeerRef, reply_to: Option<i32>, view: &View) -> Result<()> {
-        if !view.keys.is_empty()
+        if let Some(rich) = &view.rich
+            && view.keys.is_empty()
+            && self.me.premium.load(Ordering::Relaxed)
+        {
+            let raw = rich.clone().marked(MARK).input();
+            let m = InputMessage::new().rich_message(InputRichMessage { raw }).reply_to(reply_to);
+            match self.client.send_message(chat, m).await {
+                Ok(_) => return Ok(()),
+                Err(e) => tracing::warn!("akun tidak bisa mengirim pesan rich: {e}"),
+            }
+        }
+        if (!view.keys.is_empty() || view.rich.is_some())
             && let Some(bot) = self.assistant.get()
         {
             match bot.show(self, chat, reply_to, view).await {
                 Ok(_) => return Ok(()),
-                Err(e) => tracing::warn!("tombol tidak bisa ditampilkan di sini: {e:#}"),
+                Err(e) => tracing::warn!("bot asisten tidak bisa mengirim di sini: {e:#}"),
             }
         }
         self.send(chat, reply_to, &view.as_text(), None).await.map(drop)

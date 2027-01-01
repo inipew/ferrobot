@@ -1,10 +1,9 @@
 use anyhow::{Context, Result, bail};
-use grammers_client::message::Message;
 use serde_json::json;
 
 use crate::cmd;
 use crate::ctx::Ctx;
-use crate::plugin::{Command, Plugin, parse_command};
+use crate::plugin::{Command, Plugin};
 use crate::ui::{Rich, to_markdown, truncate};
 use crate::util::esc;
 
@@ -78,19 +77,13 @@ async fn ask(c: &Ctx) -> Result<()> {
 
 /// The Markdown in the command itself or in the replied message.
 async fn write(c: &Ctx) -> Result<()> {
-    let typed = |m: &Message| to_markdown(m.text(), m.fmt_entities().map_or(&[], Vec::as_slice));
-    let text = match c.reply().await? {
-        Some(r) if c.args.is_empty() => typed(&r),
-        // An alias may have added something to what was typed.
-        _ => match parse_command(c.msg.text(), c.app.config.prefix) {
-            Some((_, args)) if args == c.args => {
-                let all = typed(&c.msg);
-                parse_command(&all, c.app.config.prefix)
-                    .map_or_else(|| c.args.clone(), |(_, args)| args.to_string())
-            }
-            _ => c.args.clone(),
-        },
+    let (text, entities) = match c.reply().await? {
+        Some(r) if c.args.is_empty() => {
+            (r.text().to_string(), r.fmt_entities().cloned().unwrap_or_default())
+        }
+        _ => c.typed(&c.args),
     };
+    let text = to_markdown(&text, &entities);
     if text.trim().is_empty() {
         bail!("tulis isinya dalam Markdown, atau reply ke teksnya. Contoh: `.rich # Judul`");
     }

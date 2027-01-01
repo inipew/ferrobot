@@ -24,7 +24,7 @@ impl Plugin for Notes {
                 Owner,
                 ["save"],
                 "<nama> [teks]",
-                "Simpan teks atau pesan yang di-reply. Bisa memakai {name} {mention} {username} {id} {chat} {tanggal} {jam}, tombol [[Teks | https://...]], dan %%% di antara beberapa variasi",
+                "Simpan teks atau pesan yang di-reply. Bisa memakai {name} {mention} {username} {id} {chat} {tanggal} {jam}, tombol [[Teks | https://...]], dan %%% di antara beberapa variasi. Dengan # Judul atau tabel Markdown, hasilnya pesan rich",
                 save
             ),
             cmd!(Owner, ["get"], "<nama>", "Kirim note; bisa juga dengan #nama", get),

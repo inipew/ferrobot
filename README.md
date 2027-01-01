@@ -147,6 +147,9 @@ Target bisa lewat reply, `@username`, atau ID. Durasi: `30m`, `2h`, `7d`.
 ## Notes dan filter
 
 - Isian: `{name}` `{mention}` `{username}` `{id}` `{chat}` `{tanggal}` `{jam}`
+- Pesan rich: kalau isinya memuat `# Judul` atau tabel Markdown, atau disimpan dari pesan rich, note,
+  filter dan sambutan dikirim dengan judul dan tabel asli. Isian, tombol dan variasi tetap berlaku.
+  Gambar di dalam pesan rich tidak ikut tersimpan.
 - Tombol: `[[Situs | https://contoh.com]]`. Yang sebaris menjadi satu baris tombol.
 - Beberapa variasi acak: pisahkan dengan `%%%`
 - `.filter hai, halo | Hai {name}` · `.filter =p | ...` hanya kalau pesannya persis `p`

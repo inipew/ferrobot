@@ -11,7 +11,7 @@ use grammers_session::types::{PeerId, PeerKind, PeerRef};
 use tokio::sync::{Mutex, OnceCell};
 
 use crate::app::{App, MARK, guard};
-use crate::ui::{Rich, View, flatten, plain, to_html};
+use crate::ui::{Rich, View, after, flatten, plain, to_html};
 use crate::util::{MAX_MESSAGE, esc, lock, utf16_len};
 
 /// Everything a command handler needs.
@@ -113,6 +113,19 @@ impl Ctx {
             None => Ok(None),
         };
         Ok(self.replied.get_or_try_init(get).await?.clone())
+    }
+
+    /// The end of the command with the formatting that it was typed with. `text` is some last
+    /// part of `args`; if an alias put it there, it has none.
+    pub fn typed(&self, text: &str) -> (String, Vec<tl::enums::MessageEntity>) {
+        let entities = match self.msg.text().trim_end().strip_suffix(text) {
+            Some(before) => {
+                let all = self.msg.fmt_entities().map_or(&[][..], Vec::as_slice);
+                after(all, utf16_len(before) as i32)
+            }
+            None => vec![],
+        };
+        (text.to_string(), entities)
     }
 
     pub async fn need_reply(&self) -> Result<Message> {

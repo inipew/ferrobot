@@ -2100,6 +2100,53 @@ async fn reports_are_rich_with_the_helper_bot() {
 }
 
 #[tokio::test]
+async fn notes_filters_and_greetings_can_be_rich() {
+    let s = start().await.with_helper().await;
+    let note = format!(".save info # Hai {{name}}\n\n{TABLE}\n[[Situs | https://a.b]]");
+    assert!(command(&s, 1, &note).await.contains("#info"));
+    s.short(2, BUDI, true, "#info");
+    s.until("note", |w| w.rich.len() == 1).await;
+    {
+        let w = s.world.lock().unwrap();
+        let t = rich_text(&w.rich[0].1);
+        assert!(t.contains("Hai Pew") && t.contains("Medan") && !t.contains("[["), "{t}");
+        assert_eq!(w.inline_results[0].len(), 1);
+    }
+    // A rich message that someone else wrote.
+    s.full(rich(message(3, ME, false, "Dari {chat}"), false));
+    s.full(replying(message(4, ME, false, ".save lain"), 3));
+    s.until("saved", |w| w.edits.last().is_some_and(|e| e.contains("#lain"))).await;
+    s.short(5, BUDI, true, "#lain");
+    s.until("copy", |w| w.rich.len() == 2).await;
+    assert!(rich_text(&s.world.lock().unwrap().rich[1].1).contains("Heading1"));
+
+    in_group_command(&s, 10, ".filter aturan | {hapus}# Aturan\nbaca, {name}").await;
+    s.full(in_group(11, BUDI, "mana aturan?"));
+    s.until("filter", |w| w.rich.len() == 3 && w.deleted.contains(&11)).await;
+    let t = rich_text(&s.world.lock().unwrap().rich[2].1);
+    assert!(t.contains("Heading1") && t.contains("Budi") && !t.contains("hapus"), "{t}");
+
+    in_group_command(&s, 12, ".setwelcome # Halo\n{name} di {chat}").await;
+    s.until("example", |w| w.rich.len() == 4).await;
+    assert!(rich_text(&s.world.lock().unwrap().rich[3].1).contains("Pew di Grup Uji"));
+
+    // Nobody may send rich messages: normal text with the same content.
+    s.world.lock().unwrap().no_rich = true;
+    s.short(13, BUDI, true, "#lain");
+    s.until("text", |w| w.sent.iter().any(|(p, t)| *p == BUDI && t.contains("Dari"))).await;
+}
+
+#[tokio::test]
+async fn rich_notes_from_a_premium_account() {
+    let s = start().await;
+    s.app.me.premium.store(true, std::sync::atomic::Ordering::Relaxed);
+    command(&s, 1, ".save a # Judul").await;
+    s.short(2, BUDI, true, "#a");
+    s.until("sent", |w| w.rich.len() == 1).await;
+    assert_eq!(s.world.lock().unwrap().rich[0].0, "akun");
+}
+
+#[tokio::test]
 async fn rich_panels_go_away_too() {
     let s = start().await.with_helper().await;
     s.app.store.set("autodel", "on", &true).unwrap();
