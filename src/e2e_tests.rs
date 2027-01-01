@@ -719,6 +719,168 @@ async fn panels_go_away_unless_used() {
 }
 
 #[tokio::test]
+async fn known_spammers_stay_out() {
+    let s = start().await;
+    let json = |v: serde_json::Value| serde_json::to_vec(&v).unwrap();
+    let (address, log) = http(vec![
+        (
+            "api.lols.bot/account?id=200&",
+            200,
+            json(serde_json::json!({"ok": true, "user_id": BUDI, "banned": true, "offenses": 4})),
+        ),
+        (
+            "api.lols.bot/account?id=300&",
+            200,
+            json(serde_json::json!({"ok": true, "user_id": SARI, "banned": false})),
+        ),
+        // Any other: the service is down.
+    ])
+    .await;
+    *s.app.web.reroute.lock().unwrap() = Some(address);
+    let asked = |id: i64| {
+        let want = format!("id={id}&");
+        log.lock().unwrap().iter().filter(|r| r.contains(&want)).count()
+    };
+    let t = in_group_command(&s, 1, ".antispam on").await;
+    assert!(t.contains("✅ Aktif di grup ini") && t.contains("Aksi: ban"), "{t}");
+    assert!(t.contains("CAS: butuh cas_key"), "{t}");
+    let now = now();
+    {
+        let mut w = s.world.lock().unwrap();
+        w.joined = [(BUDI, now + 5), (SARI, now - 9999), (BOT, now + 5)].into();
+    }
+
+    // There already: neither looked up nor touched.
+    s.full(in_group(10, SARI, "halo"));
+    // Cannot be looked up: stays.
+    s.full(in_group(11, BOT, "halo"));
+    s.settle().await;
+    assert_eq!((asked(SARI), asked(BOT)), (0, 1));
+    assert!(s.world.lock().unwrap().banned.is_empty());
+
+    // Silent join, then a message.
+    s.full(in_group(12, BUDI, "promo"));
+    s.until("banned", |w| w.banned.len() == 1 && w.deleted == [12]).await;
+    s.until("note", |w| w.sent.iter().any(|(p, _)| *p == LOG)).await;
+    {
+        let w = s.world.lock().unwrap();
+        assert!(w.banned[0].0 == BUDI && w.banned[0].1.view_messages);
+    }
+    let note = s.sent_to(LOG)[0].clone();
+    assert!(note.contains("LoLs (4 laporan)") && note.contains(".antispam izinkan 200"), "{note}");
+
+    // Comes back: the answer is still known. Added by an admin: that is their choice.
+    let add = |by, id| {
+        s.service(
+            id,
+            by,
+            MessageAction::ChatAddUser(MessageActionChatAddUser { users: vec![BUDI] }),
+        )
+    };
+    add(BUDI, 13);
+    s.until("banned again", |w| w.banned.len() == 2).await;
+    add(ME, 14);
+    s.settle().await;
+    assert_eq!((asked(BUDI), s.world.lock().unwrap().banned.len()), (1, 2));
+
+    let t = in_group_command(&s, 20, ".antispam izinkan 200").await;
+    s.until("lifted", |w| w.banned.len() == 3).await;
+    assert!(!s.world.lock().unwrap().banned[2].1.view_messages, "{t}");
+    add(BUDI, 21);
+    s.settle().await;
+    assert_eq!(s.world.lock().unwrap().banned.len(), 3);
+
+    let t = last_edit(&s, 30, ".antispam cek 200", "LoLs: 🚫").await;
+    assert!(t.contains("sudah mengizinkan"), "{t}");
+    assert!(in_group_command(&s, 31, ".antispam off").await.contains("▫️ Aktif"));
+}
+
+/// A test server that lets through so many bytes per second on each connection.
+async fn slow_line(rate: usize) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = l.local_addr().unwrap().to_string();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = l.accept().await {
+            tokio::spawn(async move {
+                let mut buf = vec![0; 16384];
+                let mut inbox: Vec<u8> = vec![];
+                loop {
+                    let Some(end) = inbox.windows(4).position(|w| w == b"\r\n\r\n") else {
+                        match sock.read(&mut buf).await {
+                            Ok(n @ 1..) => inbox.extend(&buf[..n]),
+                            _ => return,
+                        }
+                        continue;
+                    };
+                    let head = String::from_utf8_lossy(&inbox[..end]).into_owned();
+                    let mut left: usize = head
+                        .split("bytes=")
+                        .nth(1)
+                        .unwrap()
+                        .split(' ')
+                        .next()
+                        .unwrap()
+                        .parse()
+                        .unwrap();
+                    let up = head.starts_with("POST");
+                    let extra = inbox.split_off(end + 4);
+                    inbox = vec![];
+                    let n = if up { 0 } else { left };
+                    let top = format!(
+                        "HTTP/1.1 200 OK\r\ncf-ray: abc-CGK\r\ncontent-length: {n}\r\n\r\n"
+                    );
+                    if !up {
+                        sock.write_all(top.as_bytes()).await.unwrap();
+                    } else {
+                        left -= extra.len();
+                    }
+                    while left > 0 {
+                        let n = left.min(rate / 50).min(buf.len());
+                        let done = if up {
+                            sock.read_exact(&mut buf[..n]).await.map(drop)
+                        } else {
+                            sock.write_all(&buf[..n]).await
+                        };
+                        if done.is_err() {
+                            return;
+                        }
+                        left -= n;
+                        tokio::time::sleep(std::time::Duration::from_secs_f64(
+                            n as f64 / rate as f64,
+                        ))
+                        .await;
+                    }
+                    if up {
+                        sock.write_all(top.as_bytes()).await.unwrap();
+                    }
+                }
+            });
+        }
+    });
+    address
+}
+
+#[tokio::test]
+async fn internet_speed() {
+    let s = start().await;
+    // Four connections with 250 kB/s each: 8 Mbps, a little less because sleeping takes longer.
+    *s.app.web.reroute.lock().unwrap() = Some(slow_line(250_000).await);
+    s.full(message(1, ME, false, ".speedtest ringan"));
+    s.until_slow("result", |w| w.edits.last().is_some_and(|e| e.contains("Data terpakai"))).await;
+    let t = s.world.lock().unwrap().edits.last().unwrap().clone();
+    println!("{t}");
+    let value = |label: &str| {
+        let rest = t.split(label).nth(1).unwrap();
+        rest.split_whitespace().next().unwrap().parse::<f64>().unwrap()
+    };
+    assert!(t.contains("Cloudflare CGK"), "{t}");
+    for label in ["Unduh: ", "Unggah: "] {
+        assert!((3.0..=12.0).contains(&value(label)), "{t}");
+    }
+}
+
+#[tokio::test]
 async fn antiflood_punishes_members_only() {
     let s = start().await;
     s.world.lock().unwrap().admins = vec![SARI];

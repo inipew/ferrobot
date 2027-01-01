@@ -94,7 +94,7 @@ impl Plugin for Globals {
 }
 
 /// In basic groups, which know neither bans nor mutes, a ban becomes a removal.
-async fn one(app: &App, chat: PeerRef, user: PeerRef, p: Punish) -> Result<()> {
+pub async fn one(app: &App, chat: PeerRef, user: PeerRef, p: Punish) -> Result<()> {
     let p = match (chat.id.kind(), p) {
         (PeerKind::Chat, Punish::Ban) => Punish::Kick,
         (PeerKind::Chat, Punish::Mute(_)) => return Ok(()),

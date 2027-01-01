@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use reqwest::redirect::Policy;
-use reqwest::{Client, RequestBuilder, Response};
+use reqwest::{Client, Method, RequestBuilder, Response};
 use serde_json::Value;
 use tokio::io::AsyncWriteExt;
 
@@ -21,7 +21,7 @@ pub struct Web {
 const LIMIT: usize = 5 * 1024 * 1024;
 
 /// Without the address, which may be long and is known to whoever asked.
-fn tidy(e: reqwest::Error) -> anyhow::Error {
+pub fn tidy(e: reqwest::Error) -> anyhow::Error {
     if e.is_timeout() {
         return anyhow!("server tidak menjawab tepat waktu");
     }
@@ -65,6 +65,11 @@ impl Web {
         Ok(u)
     }
 
+    /// For requests that need more than the methods here offer.
+    pub fn request(&self, method: Method, url: &str) -> Result<RequestBuilder> {
+        Ok(self.client.request(method, self.address(url)?))
+    }
+
     async fn send(&self, r: RequestBuilder) -> Result<Response> {
         r.send().await.map_err(tidy)
     }
@@ -81,6 +86,17 @@ impl Web {
     pub async fn json(&self, url: &str, query: &[(&str, &str)]) -> Result<Value> {
         let r = self.send(self.client.get(self.address(url)?).query(query)).await?;
         read_json(r).await
+    }
+
+    /// The key goes into a header: addresses end up in logs.
+    pub async fn json_with_key(
+        &self,
+        url: &str,
+        query: &[(&str, &str)],
+        key: &str,
+    ) -> Result<Value> {
+        let r = self.client.get(self.address(url)?).query(query).bearer_auth(key);
+        read_json(self.send(r).await?).await
     }
 
     pub async fn post_text(&self, url: &str, text: String) -> Result<(u16, String)> {
@@ -178,7 +194,8 @@ impl Web {
 /// What the server says went wrong, in the forms that are common.
 fn reason(v: Option<&Value>) -> String {
     let Some(v) = v else { return String::new() };
-    let found = [&v["error"]["message"], &v["message"], &v["reason"], &v["error"]];
+    let found =
+        [&v["error"]["message"], &v["message"], &v["reason"], &v["error"], &v["description"]];
     let text = found.iter().find_map(|x| x.as_str()).unwrap_or_default();
     if text.is_empty() { String::new() } else { format!(": {}", crate::ui::truncate(text, 300)) }
 }

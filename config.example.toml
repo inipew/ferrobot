@@ -20,6 +20,10 @@ shell_timeout_secs = 60
 # Proxy untuk selain Telegram: cuaca, wiki, RSS, AI, yt-dlp. http:// atau socks5://
 # web_proxy = "socks5://127.0.0.1:2080"
 
+# Untuk .antispam: daftar spammer CAS (opsional). Kuncinya gratis di combot.org > Settings > API key.
+# Tanpa ini hanya LoLs yang dipakai.
+# cas_key = ""
+
 # ytdlp = "/opt/yt-dlp/yt-dlp"
 
 # Untuk .tts. edge-tts terdengar alami, tapi teksnya dikirim ke Microsoft. espeak-ng bekerja offline.

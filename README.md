@@ -58,6 +58,7 @@ Setiap orang dibatasi 20 pesan per menit. Mengganti `bot_token` ke bot lain bera
 | core | `help` `ping` `alive` `sudo` `alias` `unalias` `tasks` `cancel` `logs` `logchat` `restart` `shutdown` |
 | admin | `ban` `dban` `unban` `kick` `mute` `unmute` `lock` `unlock` `zombies` `promote` `demote` `admins` `pin` `unpin` `del` `purge` `purgeme` |
 | guard | `guard` `antiflood` `blacklist` `unblacklist` `cleanservice` `fsub` |
+| antispam | `antispam` |
 | captcha | `captcha` |
 | greetings | `setwelcome` `setgoodbye` `clearwelcome` `cleargoodbye` `greetings` |
 | nightmode | `nightmode` |
@@ -91,6 +92,7 @@ Setiap orang dibatasi 20 pesan per menit. Mengganti `bot_token` ke bot lain bera
 | shell | `sh` (mati secara default) |
 | status | `status` |
 | sysinfo | `sysinfo` |
+| speedtest | `speedtest` |
 | update | `update` |
 | deps | `deps` |
 | backup | `backup` `restore` |
@@ -124,6 +126,10 @@ tidak pernah terkena.
 - `.antiflood 6/8 aksi mute 1h`: lebih dari 6 pesan dalam 8 detik. Album dihitung satu pesan.
 - `.blacklist judi, slot aksi warn`: berlaku juga untuk pesan yang diedit belakangan
 - `.cleanservice on`: hapus pesan join, keluar dan pin
+- `.antispam on` (atau `on kick`, `on mute 1d`): anggota baru yang terdaftar sebagai spammer langsung
+  ditolak. Sumbernya LoLs, ditambah CAS kalau `cas_key` diisi di config. ID anggota baru dikirim ke
+  layanan itu. Kalau keduanya tidak menjawab, orangnya tetap boleh masuk. `.antispam cek @user` memeriksa
+  satu orang, `.antispam izinkan @user` untuk yang salah terdaftar.
 - `.captcha on 3m`: anggota baru dibisukan sampai menekan gambar yang diminta. Salah dua kali atau
   waktunya habis berarti dikeluarkan, tapi boleh gabung lagi. Yang ditambahkan admin langsung lolos, dan
   admin bisa menekan "Loloskan". Sambutan dikirim setelah lolos. Butuh bot asisten, dan grupnya harus
@@ -204,6 +210,8 @@ memasang sekarang juga, dan `.deps auto off` mematikan pemasangan otomatis.
 - `.sysinfo` (atau `.sys`) menampilkan perangkat, OS, CPU, suhu, RAM, swap, disk, baterai dan jaringan.
   `.sysinfo proses` menampilkan proses terberat. Yang tidak bisa dibaca tidak ditampilkan: Android tanpa
   root menyembunyikan pemakaian CPU dan proses lain. IP dan hostname sengaja tidak ditampilkan.
+- `.speedtest` mengukur ping, unduhan dan unggahan lewat server Cloudflare, tanpa program tambahan.
+  Paling banyak 200 MB; `.speedtest ringan` paling banyak 20 MB.
 - `.backup auto tiap hari 03:00` (atau `on`, `tiap 12h`, `tiap senin 04:00`, `off`) mengirim backup ke
   chat log. 7 yang terakhir disimpan, dan dilewati kalau tidak ada perubahan. Backup manual dengan
   `.backup` tidak pernah dihapus.

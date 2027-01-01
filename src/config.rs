@@ -25,6 +25,9 @@ pub struct Config {
     /// For everything except Telegram, which has its own `proxy`. http:// or socks5://
     #[serde(default)]
     pub web_proxy: Option<String>,
+    /// API key from combot.org, for the CAS spammer list. FERROBOT_CAS_KEY overrides it.
+    #[serde(default)]
+    pub cas_key: Option<String>,
     /// The yt-dlp program.
     #[serde(default = "default_ytdlp")]
     pub ytdlp: PathBuf,
@@ -103,6 +106,10 @@ impl Config {
         if let (Some(ai), Ok(v)) = (cfg.ai.as_mut(), std::env::var("FERROBOT_AI_KEY")) {
             ai.key = Some(v);
         }
+        if let Ok(v) = std::env::var("FERROBOT_CAS_KEY") {
+            cfg.cas_key = Some(v);
+        }
+        cfg.cas_key = cfg.cas_key.filter(|k| !k.trim().is_empty());
         cfg.bot_token = cfg.bot_token.filter(|t| !t.trim().is_empty());
         cfg.validate()?;
         cfg.zone()?;

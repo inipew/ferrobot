@@ -95,7 +95,7 @@ pub fn holds(app: &App, chat: PeerId, user: PeerId) -> bool {
 }
 
 #[derive(PartialEq, Debug)]
-enum Member {
+pub enum Member {
     Gone,
     /// Has restrictions of their own, which must stay.
     Restricted,
@@ -103,7 +103,7 @@ enum Member {
     Since(i64),
 }
 
-async fn member(app: &App, chat: PeerRef, user: PeerRef) -> Result<Member> {
+pub async fn member(app: &App, chat: PeerRef, user: PeerRef) -> Result<Member> {
     let request =
         tl::functions::channels::GetParticipant { channel: chat.into(), participant: user.into() };
     let found = match app.client.invoke(&request).await {

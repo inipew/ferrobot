@@ -3,6 +3,7 @@ use crate::plugin::Plugin;
 mod admin;
 mod afk;
 mod ai;
+mod antispam;
 mod archive;
 pub mod autodel;
 mod backup;
@@ -32,6 +33,7 @@ mod schedule;
 pub mod scripts;
 mod shell;
 mod snips;
+mod speedtest;
 mod status;
 mod stickers;
 mod sysinfo;
@@ -51,6 +53,7 @@ pub fn all() -> Vec<Box<dyn Plugin>> {
         Box::new(afk::Afk::default()),
         // Rules come before everything that would react to a message they remove.
         Box::new(globals::Globals),
+        Box::new(antispam::AntiSpam::default()),
         Box::new(guard::Guard::default()),
         // Before greetings, which wait for it.
         Box::new(captcha::Captcha::default()),
@@ -86,6 +89,7 @@ pub fn all() -> Vec<Box<dyn Plugin>> {
         Box::new(shell::Shell),
         Box::new(status::Status),
         Box::new(sysinfo::SysInfo),
+        Box::new(speedtest::SpeedTest),
         Box::new(update::Updates::default()),
         Box::new(deps::Deps::default()),
         Box::new(backup::Backup::default()),
