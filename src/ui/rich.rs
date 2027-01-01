@@ -26,6 +26,80 @@ impl Rich {
         Self { blocks: super::markdown::blocks(markdown) }
     }
 
+    fn push(mut self, b: impl Into<B>) -> Self {
+        self.blocks.push(b.into());
+        self
+    }
+
+    /// A paragraph, from HTML like everything below. Nothing if it is empty.
+    pub fn line(self, html: &str) -> Self {
+        let text = from_html(html.trim());
+        if text == T::TextEmpty { self } else { self.push(t::PageBlockParagraph { text }) }
+    }
+
+    pub fn heading(self, html: &str, level: u8) -> Self {
+        // Bold by itself.
+        let text = plain(&super::plain(html));
+        match level {
+            1 => self.push(t::PageBlockHeading1 { text }),
+            2 => self.push(t::PageBlockHeading2 { text }),
+            _ => self.push(t::PageBlockHeading3 { text }),
+        }
+    }
+
+    pub fn code(self, text: &str) -> Self {
+        self.push(t::PageBlockPreformatted { text: plain(text), language: String::new() })
+    }
+
+    /// Nothing without rows. With `head`, the first one names the columns.
+    pub fn table(self, rows: &[Vec<String>], head: bool) -> Self {
+        if rows.is_empty() {
+            return self;
+        }
+        let row = |(n, cells): (usize, &Vec<String>)| {
+            let cell = |html: &String| {
+                t::PageTableCell {
+                    header: head && n == 0,
+                    align_center: false,
+                    align_right: false,
+                    valign_middle: false,
+                    valign_bottom: false,
+                    text: Some(from_html(html)),
+                    colspan: None,
+                    rowspan: None,
+                }
+                .into()
+            };
+            t::PageTableRow { cells: cells.iter().map(cell).collect() }.into()
+        };
+        self.push(t::PageBlockTable {
+            bordered: true,
+            striped: true,
+            compact: false,
+            title: T::TextEmpty,
+            rows: rows.iter().enumerate().map(row).collect(),
+        })
+    }
+
+    pub fn list(self, items: &[String]) -> Self {
+        if items.is_empty() {
+            return self;
+        }
+        let item = |html: &String| {
+            t::PageListItemText { checkbox: false, checked: false, text: from_html(html) }.into()
+        };
+        self.push(t::PageBlockList { items: items.iter().map(item).collect() })
+    }
+
+    /// A part that opens when its title is pressed.
+    pub fn details(self, title: &str, inside: Rich) -> Self {
+        self.push(t::PageBlockDetails {
+            open: false,
+            blocks: inside.blocks,
+            title: plain(&super::plain(title)),
+        })
+    }
+
     /// The same content for a normal message.
     pub fn html(&self) -> String {
         html(&self.blocks)
@@ -81,6 +155,45 @@ pub(super) fn plain(s: &str) -> T {
     t::TextPlain { text: s.into() }.into()
 }
 
+/// Text with formatting, from our own HTML.
+fn from_html(html: &str) -> T {
+    use tl::enums::MessageEntity as E;
+    let (text, entities) = parse_html_message(html);
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let mut edges: Vec<usize> = entities
+        .iter()
+        .flat_map(|e| [e.offset(), e.offset() + e.length()])
+        .filter_map(|n| usize::try_from(n).ok())
+        .chain([0, units.len()])
+        .filter(|n| *n <= units.len())
+        .collect();
+    edges.sort_unstable();
+    edges.dedup();
+    // Between two edges the formatting stays the same.
+    let part = |w: &[usize]| {
+        let inside =
+            |e: &&E| e.offset() as usize <= w[0] && w[1] <= (e.offset() + e.length()) as usize;
+        let part = plain(&String::from_utf16_lossy(&units[w[0]..w[1]]));
+        entities.iter().filter(inside).fold(part, |text, e| match e {
+            E::Bold(_) => t::TextBold { text }.into(),
+            E::Italic(_) => t::TextItalic { text }.into(),
+            E::Underline(_) => t::TextUnderline { text }.into(),
+            E::Strike(_) => t::TextStrike { text }.into(),
+            E::Code(_) => t::TextFixed { text }.into(),
+            E::TextUrl(u) if is_web(&u.url) => {
+                t::TextUrl { text, url: u.url.clone(), webpage_id: 0 }.into()
+            }
+            _ => text,
+        })
+    };
+    let mut texts: Vec<T> = edges.windows(2).map(part).collect();
+    match texts.len() {
+        0 => T::TextEmpty,
+        1 => texts.remove(0),
+        _ => t::TextConcat { texts }.into(),
+    }
+}
+
 pub(super) fn paragraph(text: T) -> B {
     t::PageBlockParagraph { text }.into()
 }
@@ -102,6 +215,7 @@ fn first_text(b: &mut B) -> Option<&mut T> {
         B::Preformatted(x) => Some(&mut x.text),
         B::Blockquote(x) => Some(&mut x.text),
         B::BlockquoteBlocks(x) => x.blocks.iter_mut().find_map(first_text),
+        B::Details(x) => Some(&mut x.title),
         B::List(x) => x.items.iter_mut().find_map(|i| match i {
             tl::enums::PageListItem::Text(i) => Some(&mut i.text),
             tl::enums::PageListItem::Blocks(i) => i.blocks.iter_mut().find_map(first_text),
@@ -142,6 +256,7 @@ fn measure(all: &[B], blocks: &mut usize, columns: &mut usize) {
         *blocks += 1;
         match b {
             B::BlockquoteBlocks(x) => measure(&x.blocks, blocks, columns),
+            B::Details(x) => measure(&x.blocks, blocks, columns),
             B::List(x) => x.items.iter().for_each(|i| match i {
                 tl::enums::PageListItem::Text(_) => *blocks += 1,
                 tl::enums::PageListItem::Blocks(i) => measure(&i.blocks, blocks, columns),

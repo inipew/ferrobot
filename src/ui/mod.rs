@@ -49,6 +49,12 @@ impl View {
         Self { html: rich.html(), rich: Some(rich), ..Self::default() }
     }
 
+    /// The same content for both kinds of messages. Rich ones need the helper bot.
+    pub fn both(text: Text) -> Self {
+        let rich = Some(text.rich()).filter(Rich::fits);
+        Self { rich, ..Self::new(text) }
+    }
+
     pub fn keys(mut self, keys: Keyboard) -> Self {
         self.keys = keys;
         self

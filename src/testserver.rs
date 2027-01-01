@@ -112,6 +112,8 @@ pub struct World {
     pub rich: Vec<(&'static str, tl::types::RichMessage)>,
     /// Refuses rich messages, as an account without Premium or a picky server would.
     pub no_rich: bool,
+    /// Refuses to turn a rich message into a normal one.
+    pub stay_rich: bool,
     /// Complete content of rich messages that were delivered in part.
     pub whole: Option<tl::enums::Message>,
     waiting: Option<i64>,
@@ -894,7 +896,9 @@ impl World {
             f::messages::SetInlineBotResults::CONSTRUCTOR_ID => {
                 assert!(bot);
                 let r = call!(f::messages::SetInlineBotResults);
-                if self.no_rich && !r.results.is_empty() {
+                if self.no_rich
+                    && r.results.iter().any(|x| format!("{x:?}").contains("RichMessage("))
+                {
                     return Err("RICH_MESSAGE_INVALID");
                 }
                 self.inline = r.results.into_iter().next().map(|x| match x {
@@ -957,7 +961,12 @@ impl World {
                         self.shown.push((to, t.message, buttons(t.reply_markup)));
                     }
                     tl::enums::InputBotInlineMessage::RichMessage(t) => {
-                        self.rich.push(("bot", stored(t.rich_message)));
+                        let content = stored(t.rich_message);
+                        let mut m = message(self.last_id, to, true, "");
+                        m.rich_message = Some(content.clone().into());
+                        self.messages.insert(self.last_id, m);
+                        self.inline_results.push(buttons(t.reply_markup));
+                        self.rich.push(("bot", content));
                     }
                     other => panic!("{other:?}"),
                 }
@@ -983,7 +992,12 @@ impl World {
             f::messages::EditInlineBotMessage::CONSTRUCTOR_ID => {
                 assert!(bot);
                 let r = call!(f::messages::EditInlineBotMessage);
-                self.changed.push((r.message.unwrap(), buttons(r.reply_markup)));
+                match (r.rich_message, r.message) {
+                    (Some(_), _) if self.no_rich => return Err("RICH_MESSAGE_INVALID"),
+                    (Some(x), _) => self.rich.push(("ubah", stored(x))),
+                    (None, Some(_)) if self.stay_rich => return Err("MESSAGE_TYPE_INVALID"),
+                    (None, text) => self.changed.push((text.unwrap(), buttons(r.reply_markup))),
+                }
                 Ok(bytes(&true))
             }
             f::messages::SetBotCallbackAnswer::CONSTRUCTOR_ID => {

@@ -20,13 +20,13 @@ use grammers_session::types::{PeerId, PeerRef};
 use tokio::sync::OnceCell;
 use tracing::{debug, info, warn};
 
-use crate::app::{App, guard};
+use crate::app::{App, MARK, guard};
 use crate::dispatch::explain;
 use crate::link;
 use crate::plugin::{Answer, Press};
 use crate::plugins::whisper;
 use crate::session::FileSession;
-use crate::ui::{CLOSE, View, flatten, plain, truncate};
+use crate::ui::{CLOSE, Rich, View, flatten, plain, truncate};
 use crate::util::{PANICKED, caught, lock};
 
 /// How long the bot has for an answer, which normally takes a fraction of this.
@@ -245,6 +245,12 @@ impl Assistant {
                 .await
                 .context("bot asisten tidak menjawab")??,
         };
+        if r.results.is_empty() && view.rich.is_some() && !view.keys.is_empty() {
+            // Refused. The buttons work with normal text as well.
+            let mut simple = view.clone();
+            simple.rich = None;
+            return Box::pin(self.show(app, chat, reply_to, &simple)).await;
+        }
         let id = r.results.first().context("bot asisten tidak menjawab")?.id();
         let random_id = fastrand::i64(..);
         let sent = app
@@ -313,7 +319,7 @@ impl Assistant {
                 if let Some(rich) = &v.rich {
                     a.raw.send_message = tl::types::InputBotInlineMessageRichMessage {
                         reply_markup: v.keys.markup()?.map(|k| k.raw),
-                        rich_message: rich.input(),
+                        rich_message: rich.clone().marked(MARK).input(),
                     }
                     .into();
                 }
@@ -378,7 +384,7 @@ impl Assistant {
                     &v.html,
                     app.config.prefix,
                 ));
-                let edit = tl::functions::messages::EditInlineBotMessage {
+                let simple = tl::functions::messages::EditInlineBotMessage {
                     no_webpage: true,
                     invert_media: false,
                     id: u.msg_id.clone(),
@@ -388,7 +394,28 @@ impl Assistant {
                     entities: Some(entities),
                     rich_message: None,
                 };
-                self.invoke_at(u.msg_id.dc_id(), &edit).await.map(drop)
+                let rich = |r: &Rich| tl::functions::messages::EditInlineBotMessage {
+                    message: None,
+                    entities: None,
+                    rich_message: Some(r.clone().marked(MARK).input()),
+                    ..simple.clone()
+                };
+                // The other kind is for when Telegram refuses the first, for example because a
+                // rich message has to stay one.
+                let (first, other) = match &v.rich {
+                    Some(r) => (rich(r), simple),
+                    None => (simple.clone(), rich(&Rich::default().line(&v.html))),
+                };
+                let dc = u.msg_id.dc_id();
+                match self.invoke_at(dc, &first).await {
+                    Err(InvocationError::Rpc(e))
+                        if e.code == 400 && !e.is("MESSAGE_NOT_MODIFIED") =>
+                    {
+                        warn!("pesan tidak bisa diubah, dicoba dengan cara lain: {e}");
+                        self.invoke_at(dc, &other).await.map(drop)
+                    }
+                    other => other.map(drop),
+                }
             }
             tl::enums::Update::BotCallbackQuery(u) => {
                 let chat = PeerId::from(u.peer.clone()).to_ambient_ref();

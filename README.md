@@ -247,6 +247,7 @@ memasang sekarang juga, dan `.deps auto off` mematikan pemasangan otomatis.
 
 - `.status` memeriksa koneksi, bot asisten, RAM, disk, ffmpeg, yt-dlp, cookies, tesseract dan backup,
   lalu menyebutkan apa yang perlu dibenahi.
+- Dengan bot asisten, `.status` dan `.sysinfo` tampil sebagai tabel dengan bagian yang bisa dilipat.
 - `.sysinfo` (atau `.sys`) menampilkan perangkat, OS, CPU, suhu, RAM, swap, disk, baterai dan jaringan.
   `.sysinfo proses` menampilkan proses terberat. Yang tidak bisa dibaca tidak ditampilkan: Android tanpa
   root menyembunyikan pemakaian CPU dan proses lain. IP dan hostname sengaja tidak ditampilkan.

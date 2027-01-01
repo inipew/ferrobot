@@ -150,7 +150,7 @@ impl Report {
             State::Bad => "⚠️",
             State::Off => "▫️",
         };
-        self.text = self.text.line(format!("{icon} {label}: {}", value.into()));
+        self.text = self.text.field(&format!("{icon} {label}"), value.into());
         if state == State::Bad {
             self.todo.push(todo.into());
         }
@@ -266,7 +266,7 @@ async fn report(app: &App) -> Result<View> {
     }
     r.text = r.text.field("Folder data", fmt_bytes(used));
 
-    r.text = r.text.section("Program");
+    r.text = r.text.folded("Program");
     r = simple(r, "ffmpeg", &ffmpeg, "video, audio, yt");
     if !matches!(ffmpeg, Tool::Missing) {
         r = simple(r, "ffprobe", &ffprobe, "video, audio");
@@ -353,7 +353,7 @@ async fn report(app: &App) -> Result<View> {
         false => r.text.section("Perlu dibenahi").items(r.todo),
     };
     let keys = Keyboard::new().row([Button::call("🔄 Periksa lagi", "status", "")]).close();
-    Ok(View::new(text).keys(keys))
+    Ok(View::both(text).keys(keys))
 }
 
 async fn status(c: &Ctx) -> Result<()> {

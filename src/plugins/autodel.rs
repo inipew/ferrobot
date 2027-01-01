@@ -5,10 +5,11 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use tracing::debug;
 
+use crate::app::MARK;
 use crate::cmd;
 use crate::ctx::Ctx;
 use crate::plugin::{Command, Plugin};
-use crate::ui::{Text, code, raw};
+use crate::ui::{Text, code, flatten, raw};
 use crate::util::{fmt_duration, parse_duration};
 
 const NS: &str = "autodel";
@@ -108,8 +109,11 @@ pub fn after(c: &Ctx, name: &str, failed: bool) {
             let found = app.client.get_messages_by_id(chat, &[id]).await?;
             // The owner may have corrected a mistyped command by editing it, or be using the
             // buttons of a panel. Then it is not the message any more that was to go.
-            let same = |now: &str| now.trim() == text.trim() || now.ends_with(CLOSED);
-            if found.into_iter().flatten().next().is_some_and(|m| same(m.text())) {
+            let Some(m) = found.into_iter().flatten().next().map(flatten) else { return Ok(()) };
+            let m = app.whole(&m).await;
+            // A rich message has no fixed line breaks, and carries the mark anywhere.
+            let bare = |s: &str| s.replace(|c: char| c.is_whitespace() || c == MARK, "");
+            if bare(m.text()) == bare(&text) || m.text().ends_with(CLOSED) {
                 app.client.delete_messages(chat, &[id]).await?;
             }
             Ok(())

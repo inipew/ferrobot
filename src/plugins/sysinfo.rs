@@ -58,22 +58,41 @@ async fn press(p: &Press) -> Result<Answer> {
 }
 
 async fn view(app: &App, processes: bool) -> Result<View> {
-    let (here, label, there, other) = match processes {
-        false => ("", "📊 Proses", "proses", "sysinfo proses"),
-        true => ("proses", "🖥 Mesin", "", "sysinfo"),
+    let root = Path::new("/");
+    let hint = |t: Text, other| t.hint(format!("Lihat juga: {}{other}", app.config.prefix));
+    if processes {
+        let text =
+            tokio::task::spawn_blocking(move || top(Text::new().title("📊 Proses terberat"), root))
+                .await?;
+        let typed = hint(text.clone(), "sysinfo");
+        let keys = [
+            Button::call("🔄 Segarkan", "sysinfo", "proses"),
+            Button::call("🖥 Mesin", "sysinfo", ""),
+        ];
+        let keys = Keyboard::new().row(keys).close();
+        return Ok(View::both(text).keys(keys).without_buttons(typed));
+    }
+    let phone = Phone::ask().await;
+    let data = app.config.data_dir.clone();
+    let machine = tokio::task::spawn_blocking(move || machine(root, &data, &phone));
+    // Where sections fold, the processes do not get in the way.
+    let (text, processes) = match app.assistant.get() {
+        None => (machine.await?, None),
+        Some(_) => {
+            let section = Text::new().folded("📊 Proses terberat");
+            let processes = tokio::task::spawn_blocking(move || top(section, root));
+            (machine.await?, Some(processes.await?))
+        }
     };
-    let text = if processes {
-        tokio::task::spawn_blocking(|| top(Path::new("/"))).await?
-    } else {
-        let phone = Phone::ask().await;
-        let data = app.config.data_dir.clone();
-        tokio::task::spawn_blocking(move || machine(Path::new("/"), &data, &phone)).await?
-    };
-    let keys = Keyboard::new()
-        .row([Button::call("🔄 Segarkan", "sysinfo", here), Button::call(label, "sysinfo", there)])
-        .close();
-    let typed = text.clone().hint(format!("Lihat juga: {}{other}", app.config.prefix));
-    Ok(View::new(text).keys(keys).without_buttons(typed))
+    let typed = hint(text.clone(), "sysinfo proses");
+    let again = Button::call("🔄 Segarkan", "sysinfo", "");
+    Ok(match processes {
+        // Everything in one place, so there is no other page to go to.
+        Some(p) => View::both(text.join(p))
+            .keys(Keyboard::new().row([again]).close())
+            .without_buttons(typed),
+        None => View::new(typed),
+    })
 }
 
 /// What only Android's own properties tell.
@@ -170,7 +189,7 @@ fn machine(root: &Path, data: &Path, phone: &Phone) -> Text {
         .field_opt("Load", read(at("proc/loadavg")).map(|l| first_words(&l, 3)));
     let cpu_after = read(at("proc/stat")).and_then(|s| cpu_times(&s));
     if let Some((busy, total)) = cpu_before.zip(cpu_after).and_then(|(a, b)| used(a, b)) {
-        t = t.line("Pemakaian:").bar(busy, total);
+        t = t.meter("Pemakaian", "", busy, total);
     }
 
     let mem = read(at("proc/meminfo")).unwrap_or_default();
@@ -180,12 +199,13 @@ fn machine(root: &Path, data: &Path, phone: &Phone) -> Text {
     };
     let share = |t: Text, label: &str, free: u64, total: u64| {
         let used = total.saturating_sub(free);
-        t.field(label, format!("{} / {}", fmt_bytes(used), fmt_bytes(total))).bar(used, total)
+        let value = format!("{} / {}", fmt_bytes(used), fmt_bytes(total));
+        t.meter(label, &value, used, total)
     };
     // Part of a disk is often reserved for the system, so "used" would be too much.
     let space = |t: Text, label: &str, free: u64, total: u64| {
         let value = format!("{} bebas dari {}", fmt_bytes(free), fmt_bytes(total));
-        t.field(label, value).bar(total.saturating_sub(free), total)
+        t.meter(label, &value, total.saturating_sub(free), total)
     };
     t = t.section("Memori dan disk");
     if let Some((total, free)) = mem("MemTotal").zip(mem("MemAvailable")) {
@@ -215,8 +235,8 @@ fn machine(root: &Path, data: &Path, phone: &Phone) -> Text {
         };
         t = t
             .section(format!("Jaringan ({name})"))
-            .line(format!("⬇️ {}/s, total {}", speed(down, d0), fmt_bytes(down)))
-            .line(format!("⬆️ {}/s, total {}", speed(up, u0), fmt_bytes(up)));
+            .field("⬇️ Unduh", format!("{}/s, total {}", speed(down, d0), fmt_bytes(down)))
+            .field("⬆️ Unggah", format!("{}/s, total {}", speed(up, u0), fmt_bytes(up)));
     }
     t
 }
@@ -423,7 +443,7 @@ fn page_size() -> u64 {
 }
 
 /// The processes that use the most CPU, then the most RAM.
-fn top(root: &Path) -> Text {
+fn top(start: Text, root: &Path) -> Text {
     let times = || read(root.join("proc/stat")).and_then(|s| cpu_times(&s));
     let (cpu, before) = (times(), all_running(root));
     std::thread::sleep(SAMPLE);
@@ -451,10 +471,7 @@ fn top(root: &Path) -> Text {
         .collect();
     let mut table = vec![["CPU".to_string(), "RAM".into(), "Proses".into()]];
     table.extend(rows);
-    Text::new()
-        .title("📊 Proses terberat")
-        .table(&table)
-        .line(format!("{count} proses terlihat. 100% CPU berarti semua core penuh."))
+    start.table(&table).line(format!("{count} proses terlihat. 100% CPU berarti semua core penuh."))
 }
 
 #[cfg(test)]
@@ -525,7 +542,7 @@ mod tests {
             "Swap:",
             "82%, mengisi daya, 31.0 °C",
             "Jaringan (wlan0)",
-            "⬇️ 0 B/s, total 2.0 KiB",
+            "⬇️ Unduh: 0 B/s, total 2.0 KiB",
         ] {
             assert!(t.contains(want), "{want}\n{t}");
         }
@@ -536,7 +553,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let t = machine(d.path(), d.path(), &Phone::default()).html();
         assert!(t.contains("Core:") && !t.contains("Baterai") && !t.contains("Jaringan"), "{t}");
-        assert!(top(d.path()).html().contains("0 proses"));
+        assert!(top(Text::new(), d.path()).html().contains("0 proses"));
     }
 
     #[test]

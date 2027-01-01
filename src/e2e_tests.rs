@@ -2063,6 +2063,53 @@ async fn machine_info() {
     assert!(command(&s, 3, ".sysinfo x").await.contains("pilihannya"));
 }
 
+#[tokio::test]
+async fn reports_are_rich_with_the_helper_bot() {
+    let s = start().await.with_helper().await;
+    s.full(message(1, ME, false, ".sysinfo"));
+    s.until("sysinfo", |w| w.rich.len() == 1 && w.deleted == [1]).await;
+    {
+        let w = s.world.lock().unwrap();
+        let t = rich_text(&w.rich[0].1);
+        assert!(t.contains("Info mesin") && t.contains("Table") && t.contains("Details"), "{t}");
+        assert!(t.contains("Proses terberat") && t.contains("ferrobot"), "{t}");
+        assert_eq!(w.inline_results[0].iter().flatten().count(), 2, "{:?}", w.inline_results);
+    }
+    s.press(ME, "sysinfo:");
+    s.until("refreshed", |w| w.rich.len() == 2).await;
+    assert_eq!(s.world.lock().unwrap().rich[1].0, "ubah");
+    s.press(ME, crate::ui::CLOSE);
+    s.until("closed", |w| w.changed.last().is_some_and(|c| c.0.contains("Ditutup"))).await;
+    // Or as a rich message, if it has to stay one.
+    s.world.lock().unwrap().stay_rich = true;
+    s.press(ME, crate::ui::CLOSE);
+    s.until("closed rich", |w| w.rich.len() == 3).await;
+    assert!(rich_text(&s.world.lock().unwrap().rich[2].1).contains("Ditutup"));
+
+    s.full(message(2, ME, false, ".status"));
+    s.until_slow("status", |w| w.rich.len() == 4).await;
+    let t = rich_text(&s.world.lock().unwrap().rich[3].1);
+    assert!(t.contains("Telegram") && t.contains("Program") && t.contains("Details"), "{t}");
+
+    // Refused: normal text, still with its buttons.
+    s.world.lock().unwrap().no_rich = true;
+    s.full(message(3, ME, false, ".sysinfo"));
+    s.until("plain", |w| w.shown.len() == 1).await;
+    let w = s.world.lock().unwrap();
+    assert!(w.shown[0].1.contains("Info mesin") && !w.shown[0].2.is_empty());
+}
+
+#[tokio::test]
+async fn rich_panels_go_away_too() {
+    let s = start().await.with_helper().await;
+    s.app.store.set("autodel", "on", &true).unwrap();
+    s.app.store.set("autodel", "delay", &2).unwrap();
+    s.full(message(1, ME, false, ".sysinfo"));
+    s.until("shown", |w| w.rich.len() == 1).await;
+    let id = s.world.lock().unwrap().last_id;
+    s.until("gone", |w| w.deleted.contains(&id)).await;
+}
+
 async fn with_captcha() -> Server {
     let s = start().await.with_helper().await;
     let t = in_group_command(&s, 1, ".captcha on").await;

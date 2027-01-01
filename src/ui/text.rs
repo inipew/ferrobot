@@ -2,6 +2,7 @@ use std::fmt;
 
 use grammers_client::parsers::parse_html_message;
 
+use super::Rich;
 use crate::util::{esc, utf16_len};
 
 /// Text that is safe to put in a message. Plain strings are escaped on the way in, so a name like
@@ -76,6 +77,62 @@ enum Block {
     Html(String),
     /// Unescaped fixed-width text; may be split between lines.
     Pre(String),
+    /// A title or the head of a section. What follows a folded one is hidden until pressed.
+    Head {
+        html: String,
+        section: bool,
+        folded: bool,
+    },
+    Item(String),
+    /// A label with its value, and how full it is.
+    Field {
+        label: String,
+        value: String,
+        share: Option<u64>,
+    },
+    Table(Vec<Vec<String>>),
+}
+
+impl Block {
+    /// As it looks in a normal message: `Html` or `Pre`.
+    fn simple(&self) -> Block {
+        Block::Html(match self {
+            Block::Html(s) => s.clone(),
+            Block::Pre(s) => return Block::Pre(s.clone()),
+            Block::Table(rows) => return Block::Pre(columns(rows)),
+            Block::Head { html, section: true, .. } => format!("\n{html}"),
+            Block::Head { html, .. } => html.clone(),
+            Block::Item(s) => format!("• {s}"),
+            Block::Field { label, value, share } => {
+                let value = if value.is_empty() { String::new() } else { format!(" {value}") };
+                let bar = share.map(|s| format!("\n{}", bar(s))).unwrap_or_default();
+                format!("{label}:{value}{bar}")
+            }
+        })
+    }
+}
+
+/// `██████░░░░ 60%`
+fn bar(share: u64) -> String {
+    let full = (share / 10) as usize;
+    format!("{}{} {share}%", "█".repeat(full), "░".repeat(10 - full))
+}
+
+fn percent(done: u64, total: u64) -> u64 {
+    done.min(total) * 100 / total.max(1)
+}
+
+fn columns(rows: &[Vec<String>]) -> String {
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let longest = |c| {
+        rows.iter().filter_map(|r| r.get(c)).map(|s: &String| s.chars().count()).max().unwrap_or(0)
+    };
+    let width: Vec<usize> = (0..columns).map(longest).collect();
+    let line = |r: &Vec<String>| {
+        let cells: Vec<_> = r.iter().zip(&width).map(|(s, w)| format!("{s:<w$}")).collect();
+        cells.join("  ").trim_end().to_string()
+    };
+    rows.iter().map(line).collect::<Vec<_>>().join("\n")
 }
 
 /// Builds a message block by block.
@@ -102,20 +159,37 @@ impl Text {
         self.push(String::new())
     }
 
-    pub fn title(self, x: impl Into<Html>) -> Self {
-        self.push(b(x).0)
+    pub fn title(mut self, x: impl Into<Html>) -> Self {
+        self.blocks.push(Block::Head { html: b(x).0, section: false, folded: false });
+        self
     }
 
     /// A heading with some room above it.
-    pub fn section(self, x: impl Into<Html>) -> Self {
-        let first = self.blocks.is_empty();
-        let head = b(x).0;
-        self.push(if first { head } else { format!("\n{head}") })
+    pub fn section(mut self, x: impl Into<Html>) -> Self {
+        let section = !self.blocks.is_empty();
+        self.blocks.push(Block::Head { html: b(x).0, section, folded: false });
+        self
+    }
+
+    /// A section for details. In a rich message it is closed until someone presses it.
+    pub fn folded(mut self, x: impl Into<Html>) -> Self {
+        let section = !self.blocks.is_empty();
+        self.blocks.push(Block::Head { html: b(x).0, section, folded: true });
+        self
     }
 
     /// `Label: value`
-    pub fn field(self, label: &str, value: impl Into<Html>) -> Self {
-        self.push(format!("{}: {}", esc(label), value.into()))
+    pub fn field(mut self, label: &str, value: impl Into<Html>) -> Self {
+        let (label, value) = (esc(label), value.into().0);
+        self.blocks.push(Block::Field { label, value, share: None });
+        self
+    }
+
+    /// A field with a bar that shows how much of `total` is used. `value` may be empty.
+    pub fn meter(mut self, label: &str, value: &str, used: u64, total: u64) -> Self {
+        let share = Some(percent(used, total));
+        self.blocks.push(Block::Field { label: esc(label), value: esc(value), share });
+        self
     }
 
     /// Leaves the field out when there is nothing to say.
@@ -126,8 +200,9 @@ impl Text {
         }
     }
 
-    pub fn item(self, x: impl Into<Html>) -> Self {
-        self.push(format!("• {}", x.into()))
+    pub fn item(mut self, x: impl Into<Html>) -> Self {
+        self.blocks.push(Block::Item(x.into().0));
+        self
     }
 
     pub fn items<T: Into<Html>>(self, xs: impl IntoIterator<Item = T>) -> Self {
@@ -155,33 +230,24 @@ impl Text {
     }
 
     /// Aligned columns. Meant for short cells: wide tables wrap badly on phones.
-    pub fn table<R: AsRef<[String]>>(self, rows: &[R]) -> Self {
-        let columns = rows.iter().map(|r| r.as_ref().len()).max().unwrap_or(0);
-        let width: Vec<usize> = (0..columns)
-            .map(|c| {
-                rows.iter()
-                    .filter_map(|r| r.as_ref().get(c))
-                    .map(|s| s.chars().count())
-                    .max()
-                    .unwrap_or(0)
-            })
-            .collect();
-        let lines: Vec<String> = rows
-            .iter()
-            .map(|r| {
-                let cells: Vec<_> =
-                    r.as_ref().iter().zip(&width).map(|(s, w)| format!("{s:<w$}")).collect();
-                cells.join("  ").trim_end().to_string()
-            })
-            .collect();
-        self.pre(lines.join("\n"))
+    pub fn table<R: AsRef<[String]>>(mut self, rows: &[R]) -> Self {
+        self.blocks.push(Block::Table(rows.iter().map(|r| r.as_ref().to_vec()).collect()));
+        self
     }
 
     /// `██████░░░░ 60%`
     pub fn bar(self, done: u64, total: u64) -> Self {
-        let share = done.min(total) * 100 / total.max(1);
-        let full = (share / 10) as usize;
-        self.push(format!("{}{} {share}%", "█".repeat(full), "░".repeat(10 - full)))
+        self.push(bar(percent(done, total)))
+    }
+
+    /// Followed by the sections of another.
+    pub fn join(mut self, other: Self) -> Self {
+        let sections = other.blocks.into_iter().map(|b| match b {
+            Block::Head { html, folded, .. } => Block::Head { html, section: true, folded },
+            b => b,
+        });
+        self.blocks.extend(sections);
+        self
     }
 
     /// Continues with `f` only if the condition holds.
@@ -193,12 +259,69 @@ impl Text {
         let all: Vec<_> = self
             .blocks
             .iter()
-            .map(|x| match x {
-                Block::Html(s) => s.clone(),
-                Block::Pre(s) => format!("<pre>{}</pre>", esc(s)),
+            .map(|x| match x.simple() {
+                Block::Pre(s) => format!("<pre>{}</pre>", esc(&s)),
+                Block::Html(s) => s,
+                _ => unreachable!("simple blocks are one of these"),
             })
             .collect();
         all.join("\n")
+    }
+
+    /// The same as a rich message: fields next to each other in a table, real tables and lists,
+    /// and sections that fold.
+    pub fn rich(&self) -> Rich {
+        let mut out = Rich::default();
+        let mut folded: Option<(String, Rich)> = None;
+        let mut rest = &self.blocks[..];
+        while let Some(first) = rest.first() {
+            if let Block::Head { html, section, folded: fold } = first {
+                if let Some((title, inside)) = folded.take() {
+                    out = out.details(&title, inside);
+                }
+                match fold {
+                    true => folded = Some((html.clone(), Rich::default())),
+                    false => out = out.heading(html, if *section { 3 } else { 2 }),
+                }
+                rest = &rest[1..];
+                continue;
+            }
+            // Neighbors of the same kind belong together.
+            let kind = std::mem::discriminant(first);
+            let n = rest.iter().take_while(|b| std::mem::discriminant(*b) == kind).count();
+            let (some, later) = rest.split_at(n);
+            rest = later;
+            let to = folded.as_mut().map_or(&mut out, |f| &mut f.1);
+            let mut r = std::mem::take(to);
+            let (mut fields, mut items) = (vec![], vec![]);
+            for b in some {
+                match b {
+                    Block::Html(s) => r = r.line(s),
+                    Block::Pre(s) => r = r.code(s),
+                    Block::Table(rows) => {
+                        let cell = |s: &String| esc(s);
+                        let rows: Vec<Vec<_>> =
+                            rows.iter().map(|r| r.iter().map(cell).collect()).collect();
+                        r = r.table(&rows, true);
+                    }
+                    Block::Item(s) => items.push(s.clone()),
+                    Block::Field { label, value, share } => {
+                        let value = match share {
+                            Some(s) if value.is_empty() => format!("{s}%"),
+                            Some(s) => format!("{value} ({s}%)"),
+                            None => value.clone(),
+                        };
+                        fields.push(vec![label.clone(), value]);
+                    }
+                    Block::Head { .. } => {}
+                }
+            }
+            *to = r.table(&fields, false).list(&items);
+        }
+        match folded {
+            Some((title, inside)) => out.details(&title, inside),
+            None => out,
+        }
     }
 
     /// Splits into parts of at most `max` UTF-16 units without cutting through formatting.
@@ -219,12 +342,12 @@ impl Text {
             used += size;
         };
         for block in &self.blocks {
-            match block {
+            match block.simple() {
                 Block::Html(s) => {
-                    let text = plain(s);
+                    let text = plain(&s);
                     let size = utf16_len(&text);
                     if size <= max {
-                        add(s.clone(), size);
+                        add(s, size);
                     } else {
                         // One endless line: its formatting is not worth saving.
                         for part in chunks(&text, max) {
@@ -233,10 +356,11 @@ impl Text {
                     }
                 }
                 Block::Pre(s) => {
-                    for part in chunks(s, max) {
+                    for part in chunks(&s, max) {
                         add(format!("<pre>{}</pre>", esc(&part)), utf16_len(&part));
                     }
                 }
+                _ => unreachable!("simple blocks are one of these"),
             }
         }
         if !page.is_empty() || pages.is_empty() {
@@ -298,6 +422,36 @@ mod tests {
         let rows = [["nama".to_string(), "x".into()], ["y".into(), "zz".into()]];
         assert_eq!(plain(&Text::new().table(&rows).html()), "nama  x\ny     zz");
         assert!(Text::new().bar(0, 0).html().ends_with(" 0%"));
+    }
+
+    #[test]
+    fn as_a_rich_message() {
+        let rows = [["CPU".to_string(), "Proses".into()], ["3%".into(), "a<b".into()]];
+        let t = Text::new()
+            .title("Mesin")
+            .field("OS", b("x&y"))
+            .meter("RAM", "3 / 4", 3, 4)
+            .meter("CPU", "", 1, 2)
+            .line("catatan")
+            .folded("Rincian")
+            .table(&rows)
+            .item("satu")
+            .item("dua")
+            .section("Akhir")
+            .line("");
+        assert!(
+            t.html()
+                .contains("RAM: 3 / 4\n███████░░░ 75%\nCPU:\n█████░░░░░ 50%\ncatatan\n\n<b>Rinc")
+        );
+        let r = t.rich();
+        assert!(r.fits());
+        assert_eq!(
+            r.html(),
+            "<b>Mesin</b>\n\n<pre>OS   x&amp;y\nRAM  3 / 4 (75%)\nCPU  50%</pre>\n\ncatatan\n\n\
+             <b>Rincian</b>\n<pre>CPU  Proses\n3%   a&lt;b</pre>\n\n• satu\n• dua\n\n<b>Akhir</b>"
+        );
+        let blocks = format!("{r:?}");
+        assert!(blocks.contains("Details") && blocks.contains("TextBold"), "{blocks}");
     }
 
     #[test]

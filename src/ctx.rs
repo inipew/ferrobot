@@ -11,7 +11,7 @@ use grammers_session::types::{PeerId, PeerKind, PeerRef};
 use tokio::sync::{Mutex, OnceCell};
 
 use crate::app::{App, MARK, guard};
-use crate::ui::{Rich, View, flatten, to_html};
+use crate::ui::{Rich, View, flatten, plain, to_html};
 use crate::util::{MAX_MESSAGE, esc, lock, utf16_len};
 
 /// Everything a command handler needs.
@@ -192,7 +192,11 @@ impl Ctx {
             match bot.show(&self.app, self.chat().await?, self.anchor(), &view).await {
                 Ok(id) => {
                     if let Some(id) = id {
-                        self.remember(id, &view.html);
+                        match &view.rich {
+                            // As `flatten` will read it.
+                            Some(r) => *lock(&self.shown) = Some((id, plain(&r.html()))),
+                            None => self.remember(id, &view.html),
+                        }
                     }
                     return self.delete_command().await;
                 }
@@ -209,7 +213,6 @@ impl Ctx {
         if !self.mine || !rich.fits() {
             return self.say(html).await;
         }
-        let rich = rich.marked(MARK);
         let chat = self.chat().await?;
         if self.app.me.premium.load(Ordering::Relaxed) {
             // The one in grammers leaves the rich content out.
@@ -225,7 +228,7 @@ impl Ctx {
                 schedule_date: None,
                 schedule_repeat_period: None,
                 quick_reply_shortcut_id: None,
-                rich_message: Some(rich.input()),
+                rich_message: Some(rich.clone().marked(MARK).input()),
             };
             match self.app.client.invoke(&edit).await {
                 Ok(_) => {
