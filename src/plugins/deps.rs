@@ -353,6 +353,40 @@ fn packages(m: Manager, dep: Dep) -> &'static [&'static str] {
     }
 }
 
+/// Commands that install what is missing, for `ferrobot install`, which runs as root. The service
+/// itself could not do it.
+pub fn missing_packages() -> Option<Vec<Vec<String>>> {
+    let managers = [
+        ("apt-get", Manager::Apt),
+        ("dnf", Manager::Dnf),
+        ("pacman", Manager::Pacman),
+        ("apk", Manager::Apk),
+    ];
+    let m = managers.into_iter().find(|(program, _)| which(program))?.1;
+    let indonesian = || {
+        let out = std::process::Command::new("tesseract").arg("--list-langs").output();
+        out.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).lines().any(|l| l.trim() == "ind"))
+    };
+    let there = |dep| match dep {
+        Ffmpeg => which("ffmpeg") && which("ffprobe"),
+        Tesseract => which("tesseract"),
+        Indonesian => !which("tesseract") || indonesian(),
+        Poppler => which("pdftotext") && which("pdfinfo"),
+        Speech => which("espeak-ng") || which("edge-tts"),
+        // The bot downloads these and keeps them up to date.
+        YtDlp | Js => true,
+    };
+    let names: Vec<_> =
+        ALL.into_iter().filter(|d| !there(*d)).flat_map(|d| packages(m, d)).copied().collect();
+    if names.is_empty() {
+        return None;
+    }
+    let update = ["apt-get", "-o", "DPkg::Lock::Timeout=120", "update"].map(String::from).to_vec();
+    let mut lines = if m == Manager::Apt { vec![update] } else { vec![] };
+    lines.push(install_line(m, &names));
+    Some(lines)
+}
+
 fn install_line(m: Manager, names: &[&str]) -> Vec<String> {
     let start: &[&str] = match m {
         Manager::Apt => &[

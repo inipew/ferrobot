@@ -19,10 +19,46 @@ cargo build --release
 ./target/release/ferrobot            # jalankan
 ```
 
+### Pasang ke sistem (VPS)
+
+```sh
+chmod +x ferrobot-x86_64-unknown-linux-musl
+sudo ./ferrobot-x86_64-unknown-linux-musl install
+```
+
+Untuk Linux dengan systemd. Program disalin ke `/opt/ferrobot`, program pendukung dipasang, lalu bot berjalan
+sebagai service `ferrobot` yang menyala sendiri saat boot. `config.toml` dan `data` di folder tempat perintah
+dijalankan ikut disalin, jadi tidak perlu login lagi; kalau belum ada, semuanya ditanyakan. Hentikan dulu bot
+yang masih berjalan. Menjalankannya lagi mengganti versi tanpa menyentuh config dan data.
+
+`uninstall` menghapus service-nya; login dan data tetap ada. Bot berjalan sebagai user biasa `ferrobot`, jadi
+`.sh` tidak punya hak root.
+
 Kirim `.ping` di chat mana pun. `.help` menampilkan semua command, `.help ban` detailnya.
 
 `TG_API_ID`, `TG_API_HASH` dan `FERROBOT_PROXY` menimpa isi config. Log lebih detail:
 `RUST_LOG=debug`.
+
+## Docker
+
+ffmpeg, tesseract, Poppler dan espeak-ng sudah ada di image. yt-dlp dan Deno diunduh bot ke `data/bin`.
+
+```sh
+cp config.example.toml config.toml        # isi api_id dan api_hash
+mkdir -p data && sudo chown -R 1000:1000 data config.toml
+docker compose build
+docker compose run --rm ferrobot login    # nomor, kode, password 2FA
+docker compose up -d
+docker compose logs -f
+```
+
+- **Sudah punya bot yang berjalan tanpa Docker?** Hentikan dulu, lalu pakai folder `data` dan `config.toml`
+  yang sama; tidak perlu login lagi. Jangan jalankan keduanya bersamaan.
+- **Versi baru:** `git pull`, lalu `docker compose up -d --build`. `.update pasang` tidak bisa dipakai di
+  dalam container.
+- **Menghentikan:** `docker compose stop`. Setelah `.shutdown`, Docker menyalakannya lagi.
+- **Proxy di mesin yang sama** (`127.0.0.1`): aktifkan `network_mode: host` di `compose.yaml`.
+- User lain dari 1000, atau zona waktu lain: isi `PUID`, `PGID` dan `TZ` di file `.env`.
 
 ## Bot asisten (untuk tombol)
 
@@ -176,8 +212,7 @@ Ringkasan AFK, catatan blokir, backup, `.logs`, dan salinan media untuk notes di
 - File yang diunduh dicocokkan dengan checksum dari GitHub dan dicoba dulu sebelum dipasang.
 - Versi baru harus tersambung dan berjalan 20 detik. Kalau gagal, versi lama dipasang dan dijalankan
   lagi, dan sebabnya dikabarkan. `.update balik` kembali ke versi sebelumnya kapan saja.
-- Akun yang menjalankan bot harus boleh menulis di folder programnya. Untuk service systemd di
-  `deploy/`: `chown -R ferrobot: /opt/ferrobot`.
+- Akun yang menjalankan bot harus boleh menulis di folder programnya. `ferrobot install` mengaturnya.
 - Rilis dibuat sendiri oleh GitHub Actions kalau `version` di `Cargo.toml` naik dan masuk ke branch
   `main`. Push lain hanya menjalankan clippy dan tes; binary bisa juga dibuat manual lewat tombol
   *Run workflow*. Untuk fork, isi `update_repo` di config.
@@ -207,8 +242,8 @@ memasang sekarang juga, dan `.deps auto off` mematikan pemasangan otomatis.
 - yt-dlp dan Deno diambil dari rilis GitHub resminya, ffmpeg dari build proyek yt-dlp. Checksum-nya dicek,
   dan programnya dicoba dulu sebelum dipakai. yt-dlp di `data/bin` diperbarui begitu ada
   rilis baru.
-- Service di `deploy/` berjalan sebagai user biasa. Untuk sisanya, jalankan sekali:
-  `sudo apt install tesseract-ocr tesseract-ocr-ind poppler-utils espeak-ng`
+- `ferrobot install` memasang tesseract, Poppler, ffmpeg dan espeak-ng sekalian, karena service-nya berjalan
+  sebagai user biasa dan tidak bisa memasangnya sendiri.
 
 ### Status dan backup otomatis
 
@@ -432,8 +467,7 @@ enkripsi MTProto sungguhan lewat koneksi lokal. Tesnya lebih banyak menunggu dar
 
 ## Deploy
 
-**VPS**: salin binary dan `config.toml` ke `/opt/ferrobot`, buat user `ferrobot` sebagai pemilik folder
-itu, login sekali sebagai user tersebut, lalu pasang `deploy/ferrobot.service`.
+**VPS**: `sudo ./ferrobot install`, lihat [Pasang ke sistem](#pasang-ke-sistem-vps).
 
 **Android (aarch64)**: workflow `.github/workflows/build.yml` menghasilkan binary
 `aarch64-linux-android`. NDK dipakai sebagai linker dan untuk mengompilasi `ring`. Untuk proxy, pakai alamat IP, bukan domain,

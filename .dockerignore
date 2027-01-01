@@ -1,0 +1,8 @@
+# Only what the build needs. Above all not the login, which would end up in the image.
+*
+!Cargo.toml
+!Cargo.lock
+!config.example.toml
+!src
+!assets
+!scripts

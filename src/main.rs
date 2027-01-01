@@ -12,6 +12,8 @@ mod e2e_tests;
 mod github;
 mod groups;
 mod imaging;
+#[cfg(unix)]
+mod install;
 mod limits;
 mod link;
 mod login;
@@ -55,6 +57,10 @@ ferrobot: userbot Telegram, Rust murni di atas MTProto
   ferrobot login    login saja, lalu keluar
   ferrobot logout   akhiri sesi di server Telegram dan hapus file session
 
+  sudo ferrobot install     pasang ke sistem: menyala sendiri saat boot (Linux dengan systemd).
+                            Jalankan lagi untuk mengganti versinya
+  sudo ferrobot uninstall   hapus dari sistem; login dan data tetap ada
+
   --config <file>   default: config.toml
   --version         versi program
 ";
@@ -64,6 +70,8 @@ enum Mode {
     Run,
     Login,
     Logout,
+    Install,
+    Uninstall,
 }
 
 fn parse_args(args: impl Iterator<Item = String>) -> Result<Option<(Mode, PathBuf)>> {
@@ -74,6 +82,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Option<(Mode, PathBu
             "run" => mode = Mode::Run,
             "login" => mode = Mode::Login,
             "logout" => mode = Mode::Logout,
+            "install" => mode = Mode::Install,
+            "uninstall" => mode = Mode::Uninstall,
             "--config" => config = args.next().context("--config butuh nama file")?.into(),
             "-h" | "--help" => return Ok(None),
             other => bail!("argumen tidak dikenal: {other}\n\n{USAGE}"),
@@ -94,8 +104,18 @@ fn main() -> Result<()> {
     logs::init();
     // Remembers where the program is before anything can move it.
     let _ = update::exe();
-    if mode == Mode::Run {
-        update::begin();
+    match mode {
+        Mode::Run => update::begin(),
+        #[cfg(unix)]
+        Mode::Install => {
+            let login = || start(Mode::Login, std::path::Path::new("config.toml")).map(drop);
+            return install::install(&path, login);
+        }
+        #[cfg(unix)]
+        Mode::Uninstall => return install::uninstall(),
+        #[cfg(not(unix))]
+        Mode::Install | Mode::Uninstall => bail!("hanya untuk Linux dengan systemd"),
+        Mode::Login | Mode::Logout => {}
     }
     let outcome = std::panic::catch_unwind(|| start(mode, &path))
         .unwrap_or_else(|_| Err(anyhow!("program berhenti karena kesalahan internal")));
@@ -360,6 +380,7 @@ mod tests {
         let (m, c) = p(&["login", "--config", "x.toml"]).unwrap().unwrap();
         assert!(m == Mode::Login && c == *"x.toml");
         assert!(p(&["--help"]).unwrap().is_none());
+        assert!(matches!(p(&["install"]).unwrap(), Some((Mode::Install, _))));
         assert!(p(&["nope"]).is_err() && p(&["--config"]).is_err());
     }
 }

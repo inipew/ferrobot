@@ -1,0 +1,41 @@
+# Pertama kali:
+#   cp config.example.toml config.toml        # isi api_id dan api_hash
+#   mkdir -p data && sudo chown -R 1000:1000 data config.toml
+#   docker compose build
+#   docker compose run --rm ferrobot login    # nomor, kode, password 2FA
+#   docker compose up -d
+services:
+  ferrobot:
+    build: .
+    image: ferrobot
+    container_name: ferrobot
+    restart: unless-stopped
+    # Pemilik folder data. Ganti lewat PUID dan PGID di file .env.
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      TZ: ${TZ:-Asia/Jakarta}
+    volumes:
+      # Gagal dengan jelas kalau belum ada, daripada Docker membuat folder kosong milik root.
+      - type: bind
+        source: ./config.toml
+        target: /app/config.toml
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: ./data
+        target: /app/data
+        bind: { create_host_path: false }
+
+    # Aktifkan kalau proxy di config.toml ada di mesin ini, misalnya socks5://127.0.0.1:2080.
+    # Tanpa ini, 127.0.0.1 berarti container itu sendiri.
+    # network_mode: host
+
+    # Membereskan sisa proses dari ffmpeg, yt-dlp dan .sh.
+    init: true
+    # Bot menyimpan data dan menutup koneksi dulu.
+    stop_grace_period: 20s
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }
