@@ -93,6 +93,7 @@ Setiap orang dibatasi 20 pesan per menit. Mengganti `bot_token` ke bot lain bera
 | update | `update` |
 | deps | `deps` |
 | backup | `backup` `restore` |
+| myxl | `myxl` `kuota` `beli` |
 
 Target bisa lewat reply, `@username`, atau ID. Durasi: `30m`, `2h`, `7d`.
 
@@ -263,6 +264,35 @@ Font bawaan di `assets/` (Open Sans, Noto Emoji) berlisensi OFL.
   - `apt install espeak-ng`: offline, terdengar seperti robot, tanpa Jawa dan Sunda.
 
   Kalau dua-duanya terpasang, yang dipakai edge-tts. Ubah dengan `tts` di config.
+
+## MyXL
+
+Kelola nomor prabayar XL lewat API yang sama dengan aplikasi myXL resmi: login OTP, cek kuota, cari
+dan beli paket. Hanya untuk pemilik, karena menyimpan akses penuh ke akun dan bisa menghabiskan pulsa
+atau saldo sungguhan.
+
+- **Login:** `.myxl login 0819…` (OTP via SMS), lalu `.myxl otp 0819… 123456`.
+- **Akun:** `.myxl accounts`, `.myxl use <nomor/alias>`, `.myxl alias <nomor> <nama>`, `.myxl del`,
+  `.myxl status`. Beberapa nomor bisa disimpan; satu aktif pada satu waktu.
+- **Kuota:** `.kuota` (atau `.myxl kuota`) menampilkan pulsa, masa aktif dan tiap paket aktif dengan
+  progress bar. Ada tombol **Muat ulang**.
+- **Paket:** `.myxl family <family_code>` mencari daftar paket, `.myxl paket <option_code>` melihat
+  detail, `.myxl saved [list|add|del|buy]` mengelola favorit.
+- **Beli:** `.myxl buy <option_code> [metode] [harga] [nomor]` atau `.beli …`. Metode: `pulsa`
+  (default), `qris`, `gopay`/`ovo`/`dana`/`shopeepay`, `decoy_balance`/`decoy_qris`/`decoy_qris0`.
+  Argumen `harga` menimpa nominal, `nomor` mengisi nomor e-wallet. Setiap pembelian minta
+  **konfirmasi tombol** dulu, dan harga dicek ulang ke operator sebelum ditagih.
+- **QRIS:** setelah beli via QRIS, `.myxl qris` menampilkan tagihan aktif dan mengirim gambar QR
+  (berlaku 5 menit). `.myxl qris cancel` menghapus tagihan tersimpan di bot (tidak membatalkan di
+  operator).
+- **Token:** `.myxl refresh` memperbarui sesi satu akun. `.myxl schedule on|off|status|interval
+  <jam>|run` menjadwalkan refresh otomatis token semua akun (default tiap 6 jam) supaya sesi tidak
+  kedaluwarsa.
+
+Kunci API dan tanda tangan protokol ada di `src/plugins/myxl/crypto.rs`; ubah di sana kalau XL
+mengganti nilainya. File session dan token akun sama sensitifnya dengan login Telegram — jangan
+dibagikan. Subsistem notifikasi dan penjadwalan rumit milik versi Go (kirim peringatan ke banyak
+tujuan Telegram, riwayat run) tidak diikutkan; refresh terjadwal di atas menggantikan intinya.
 
 ## Internet
 
