@@ -15,6 +15,22 @@ pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// What to tell the user after a panic. The details are in the log.
+pub const PANICKED: &str = "ada kesalahan di dalam bot. Rinciannya di `.logs`";
+
+/// Runs to the end, or returns `None` if it panics: one mistake in one place must not take
+/// anything else with it, nor leave the user without an answer.
+pub async fn caught<T>(f: impl Future<Output = T>) -> Option<T> {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::task::Poll;
+    let mut f = std::pin::pin!(f);
+    std::future::poll_fn(|cx| match catch_unwind(AssertUnwindSafe(|| f.as_mut().poll(cx))) {
+        Ok(p) => p.map(Some),
+        Err(_) => Poll::Ready(None),
+    })
+    .await
+}
+
 /// One lock for each key, so that waiting for one of them does not hold up the others.
 pub struct Turns<K>(Mutex<HashMap<K, Arc<tokio::sync::Mutex<()>>>>);
 
@@ -185,6 +201,18 @@ pub fn write_private(path: &Path, data: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn panics_stay_inside() {
+        assert_eq!(caught(async { 1 }).await, Some(1));
+        let late = async {
+            tokio::task::yield_now().await;
+            if true {
+                panic!("sengaja, untuk tes");
+            }
+        };
+        assert_eq!(caught(late).await, None);
+    }
 
     #[test]
     fn durations() {

@@ -148,7 +148,10 @@ impl Plugin for Profile {
             if app.store.has(NS, field.key()) {
                 app.store.set(NS, field.key(), &a)?;
             }
-            done?;
+            // The other field is still due.
+            if let Err(e) = done {
+                warn!("profil otomatis: {e:#}");
+            }
         }
         Ok(())
     }

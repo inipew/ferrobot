@@ -67,7 +67,14 @@ impl Plugin for Schedule {
                 continue;
             }
             let late = now - p.at;
-            p.at = p.every.next(p.at, &app.now())?;
+            p.at = match p.every.next(p.at, &app.now()) {
+                Ok(at) => at,
+                Err(e) => {
+                    warn!("pesan berulang {id} dihapus, tidak ada waktu berikutnya: {e:#}");
+                    app.store.remove(NS, &id)?;
+                    continue;
+                }
+            };
             // Moved on before sending: better one message missing than the same one twice.
             app.store.set(NS, &id, &p)?;
             if late > TOO_LATE {
@@ -76,12 +83,15 @@ impl Plugin for Schedule {
             }
             if let Err(e) = p.content.send_about(app, p.chat, None, None, &p.title).await {
                 warn!("pesan berulang {id}: {e:#}");
-                app.log(&format!(
+                let note = format!(
                     "📅 Pesan berulang {id} ke {} gagal: {}",
                     esc(&p.title),
                     esc(&explain(&e))
-                ))
-                .await?;
+                );
+                // The others are still due.
+                if let Err(e) = app.log(&note).await {
+                    warn!("{e:#}");
+                }
             }
         }
         Ok(())

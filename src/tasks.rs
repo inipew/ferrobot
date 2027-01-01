@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use grammers_session::types::PeerId;
 use tokio::sync::Notify;
+use tokio::task::JoinHandle;
 
 use crate::util::lock;
 
@@ -86,17 +87,17 @@ impl Single {
         &self,
         what: &'static str,
         job: impl Future<Output = anyhow::Result<()>> + Send + 'static,
-    ) {
+    ) -> Option<JoinHandle<()>> {
         if self.0.swap(true, Ordering::SeqCst) {
-            return;
+            return None;
         }
         let busy = Busy(self.clone());
-        tokio::spawn(async move {
+        Some(tokio::spawn(async move {
             let _busy = busy;
             if let Err(e) = job.await {
                 tracing::warn!("{what}: {e:#}");
             }
-        });
+        }))
     }
 }
 

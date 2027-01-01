@@ -117,11 +117,14 @@ impl Plugin for NightMode {
                 warn!("night mode {key}: {e:#}");
                 if failed {
                     let what = if night { "menutup" } else { "membuka" };
-                    app.log(&format!(
+                    let note = format!(
                         "🌙 Night mode gagal {what} grup <code>{key}</code>: {}\nDicoba lagi 10 menit lagi.",
                         crate::util::esc(&crate::dispatch::explain(&e))
-                    ))
-                    .await?;
+                    );
+                    // The other groups are still due.
+                    if let Err(e) = app.log(&note).await {
+                        warn!("{e:#}");
+                    }
                 }
             }
         }

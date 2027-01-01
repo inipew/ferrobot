@@ -68,7 +68,11 @@ impl Plugin for Reminders {
             }
             let was = r.at;
             match r.every {
-                Some(e) => r.at = e.next(r.at, &app.now())?,
+                Some(e) => match e.next(r.at, &app.now()) {
+                    Ok(at) => r.at = at,
+                    // Rung for the last time.
+                    Err(_) => r.fired = true,
+                },
                 None => r.fired = true,
             }
             // Marked before sending, so that a crash cannot repeat it forever.

@@ -37,6 +37,15 @@ pub fn init() {
         .with(fmt::layer().with_ansi(color).with_writer(io::stderr))
         .with(fmt::layer().with_ansi(false).with_writer(|| Memory))
         .init();
+    // Panics go into the log as well, where `.logs` finds them.
+    std::panic::set_hook(Box::new(|p| {
+        let payload = p.payload();
+        let text = payload.downcast_ref::<&str>().copied();
+        let text = text.or_else(|| payload.downcast_ref::<String>().map(String::as_str));
+        let text = text.unwrap_or("tanpa pesan");
+        let at = p.location().map(ToString::to_string).unwrap_or_default();
+        tracing::error!("panic di {at}: {text}");
+    }));
 }
 
 pub fn recent() -> String {

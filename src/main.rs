@@ -13,6 +13,7 @@ mod github;
 mod groups;
 mod imaging;
 mod limits;
+mod link;
 mod login;
 mod logs;
 mod plugin;
@@ -27,7 +28,6 @@ mod testserver;
 mod ui;
 mod update;
 mod util;
-mod wakeup;
 mod web;
 mod when;
 
@@ -36,9 +36,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
+use grammers_client::Client;
 use grammers_client::message::InputMessage;
-use grammers_client::{Client, InvocationError};
-use grammers_mtsender::{ConnectionParams, SenderPool, UpdatesConfiguration};
+use grammers_mtsender::{ConnectionParams, SenderPool};
 use grammers_session::types::PeerRef;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
@@ -101,7 +101,7 @@ fn main() -> Result<()> {
         .unwrap_or_else(|_| Err(anyhow!("program berhenti karena kesalahan internal")));
     match outcome {
         Ok(Control::Restart) => {
-            std::thread::sleep(wakeup::PAUSE);
+            std::thread::sleep(link::PAUSE);
             update::restart()
         }
         Ok(Control::Shutdown) => Ok(()),
@@ -136,6 +136,7 @@ fn connection(config: &Config) -> ConnectionParams {
     ConnectionParams {
         proxy_url: config.proxy.clone(),
         retry_policy: Box::new(limits::Noticing::default()),
+        updates_channel_capacity: link::CAPACITY,
         app_version: env!("CARGO_PKG_VERSION").into(),
         ..Default::default()
     }
@@ -149,7 +150,13 @@ async fn run(mode: Mode, config: Config) -> Result<Control> {
     let client = Client::new(handle.clone());
     let pool = tokio::spawn(runner.run());
 
-    let result = connected(mode, config, &client, &session, updates).await;
+    let source = link::Source {
+        client: client.clone(),
+        handle: handle.thin.clone(),
+        session: session.clone(),
+        updates,
+    };
+    let result = connected(mode, config, &client, &session, source).await;
 
     handle.quit();
     let _ = pool.await;
@@ -165,10 +172,16 @@ async fn connected(
     config: Config,
     client: &Client,
     session: &Arc<FileSession>,
-    updates: mpsc::Receiver<grammers_session::updates::UpdatesLike>,
+    source: link::Source,
 ) -> Result<Control> {
+    const OFFLINE: &str = "tidak bisa terhubung ke Telegram";
     info!("Menghubungi Telegram…");
-    let authorized = client.is_authorized().await.context("tidak bisa terhubung ke Telegram")?;
+    let authorized = match mode {
+        // The network may come up later than the bot, as when a phone starts.
+        Mode::Run => link::patiently(OFFLINE, || client.is_authorized()).await,
+        _ => client.is_authorized().await,
+    };
+    let authorized = authorized.context(OFFLINE)?;
 
     if mode == Mode::Logout {
         if authorized {
@@ -185,7 +198,7 @@ async fn connected(
         login::interactive(client, &config).await?;
         session.flush()?;
     }
-    let user = client.get_me().await?;
+    let user = link::patiently(OFFLINE, || client.get_me()).await?;
     let peer = user
         .to_ref()
         .await
@@ -215,29 +228,36 @@ async fn connected(
         // In the background: the userbot works without it.
         let app = app.clone();
         tokio::spawn(async move {
-            let params = connection(&app.config);
-            if let Err(e) = assistant::start(app, &token, params).await {
-                warn!("bot asisten tidak aktif, tombol ditampilkan sebagai teks: {e:#}");
+            let mut wait = 5;
+            loop {
+                let params = connection(&app.config);
+                let Err(e) = assistant::start(app.clone(), &token, params).await else { return };
+                let network = e.downcast_ref().is_some_and(link::is_network);
+                let again = if network { ", dicoba lagi" } else { "" };
+                warn!("bot asisten tidak aktif{again}, tombol ditampilkan sebagai teks: {e:#}");
+                if !network {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_secs(wait)).await;
+                wait = (wait * 2).min(300);
             }
         });
     }
 
-    // catch_up is off on purpose: commands sent while the bot was down should not run hours later.
-    let mut stream = client
-        .stream_updates(wakeup::watch(updates), UpdatesConfiguration { catch_up: false })
-        .await
-        .map_err(|e| anyhow!("{e}"))?;
+    let weak = Arc::downgrade(&app);
+    let mut updates =
+        link::listen(source, move || weak.upgrade().is_some_and(|a| !a.tasks.list().is_empty()));
     let mut tasks = JoinSet::new();
     let mut flush = tokio::time::interval(Duration::from_secs(30));
-    // One loop for all timed work, so that a slow round never overlaps the next one.
     let ticker = tokio::spawn({
         let app = app.clone();
         async move {
             let mut every = tokio::time::interval(Duration::from_secs(5));
             every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let timer = dispatch::Timer::new(&app);
             loop {
                 every.tick().await;
-                dispatch::tick(&app).await;
+                timer.round(&app);
             }
         }
     });
@@ -266,19 +286,13 @@ async fn connected(
                     error!("handler panicked: {e}");
                 }
             }
-            update = stream.next() => match update {
-                Ok(u) => {
+            update = updates.recv() => match update {
+                Some(Ok(u)) => {
                     tasks.spawn(dispatch::on_update(app.clone(), u));
                 }
-                Err(InvocationError::Rpc(e)) if e.code == 401 => {
-                    break Err(anyhow!("sesi sudah tidak berlaku ({}). Jalankan `ferrobot login`", e.name));
-                }
-                Err(InvocationError::Dropped(why)) => break Err(anyhow!("koneksi berhenti: {why}")),
-                Err(e) => {
-                    warn!("gagal mengambil update, coba lagi: {e}");
-                    tokio::time::sleep(Duration::from_secs(5)).await;
-                }
-            }
+                Some(Err(e)) => break Err(e),
+                None => break Err(anyhow!("penerima update berhenti")),
+            },
         }
     };
 
@@ -292,9 +306,6 @@ async fn connected(
     // Explicitly, and after an error too: a task that is still ending could keep the store from
     // being dropped.
     app.store.flush()?;
-    if outcome.is_ok() {
-        stream.sync_update_state().await.map_err(|e| anyhow!("{e}"))?;
-    }
     outcome
 }
 

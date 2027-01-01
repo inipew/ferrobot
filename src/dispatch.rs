@@ -5,12 +5,14 @@ use grammers_client::InvocationError;
 use grammers_client::message::Message;
 use grammers_client::update::Update;
 use grammers_session::types::PeerId;
+use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 
 use crate::app::{App, MARK};
 use crate::ctx::{Ctx, split_first};
 use crate::plugin::{Access, BoxFuture, Event, Flow, parse_command};
-use crate::util::{esc, lock};
+use crate::tasks::Single;
+use crate::util::{PANICKED, caught, esc, lock};
 
 pub const SUDO: &str = "sudo";
 pub const ALIAS: &str = "alias";
@@ -36,7 +38,8 @@ pub async fn handle(app: Arc<App>, msg: Message) {
 
     let ev = Event { app: &app, msg: &msg, mine };
     for (plugin, _) in &app.registry.plugins {
-        match plugin.on_message(&ev).await {
+        let Some(done) = caught(plugin.on_message(&ev)).await else { continue };
+        match done {
             Ok(Flow::Continue) => {}
             Ok(Flow::Stop) => break,
             Err(e) => warn!(plugin = plugin.name(), "{e:#}"),
@@ -63,7 +66,7 @@ async fn edited(app: Arc<App>, msg: Message) {
     if !mine {
         let ev = Event { app: &app, msg: &msg, mine: false };
         for (plugin, _) in &app.registry.plugins {
-            if let Err(e) = plugin.on_edit(&ev).await {
+            if let Some(Err(e)) = caught(plugin.on_edit(&ev)).await {
                 warn!(plugin = plugin.name(), "{e:#}");
             }
         }
@@ -134,7 +137,7 @@ async fn run(app: Arc<App>, msg: Message, mine: bool, call: Call) {
     };
     // Dropping `work` is what stops it, so commands clean up after themselves in `Drop`.
     let result = tokio::select! {
-        r = work => r,
+        r = caught(work) => r.unwrap_or_else(|| Err(anyhow!(PANICKED))),
         _ = ticket.cancelled() => Err(anyhow!("dibatalkan")),
     };
     drop(ticket);
@@ -143,12 +146,37 @@ async fn run(app: Arc<App>, msg: Message, mine: bool, call: Call) {
     crate::plugins::autodel::after(&ctx, &call.name, failed);
 }
 
-/// Timed work of the plugins.
+/// Timed work of the plugins. Each has its own, never more than once at a time: one that waits
+/// for a slow network, or panics, must not hold up the others.
+pub struct Timer(Vec<Single>);
+
+impl Timer {
+    pub fn new(app: &App) -> Self {
+        Self(app.registry.plugins.iter().map(|_| Single::default()).collect())
+    }
+
+    /// Starts a round and returns what it started.
+    pub fn round(&self, app: &Arc<App>) -> Vec<JoinHandle<()>> {
+        let start = |(i, job): (usize, &Single)| {
+            let app = app.clone();
+            job.start(
+                self.name(&app, i),
+                async move { app.registry.plugins[i].0.on_tick(&app).await },
+            )
+        };
+        self.0.iter().enumerate().filter_map(start).collect()
+    }
+
+    fn name(&self, app: &App, i: usize) -> &'static str {
+        app.registry.plugins[i].0.name()
+    }
+}
+
+/// One round, to its end.
+#[cfg(test)]
 pub async fn tick(app: &Arc<App>) {
-    for (plugin, _) in &app.registry.plugins {
-        if let Err(e) = plugin.on_tick(app).await {
-            warn!(plugin = plugin.name(), "{e:#}");
-        }
+    for job in Timer::new(app).round(app) {
+        job.await.unwrap();
     }
 }
 
@@ -209,6 +237,9 @@ pub fn explain(e: &anyhow::Error) -> String {
             _ => return format!("Telegram: {}", rpc.name),
         };
         return known.into();
+    }
+    if e.downcast_ref().is_some_and(crate::link::is_network) {
+        return "koneksi ke Telegram terputus, coba lagi".into();
     }
     format!("{e:#}")
 }

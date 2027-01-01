@@ -15,18 +15,19 @@ use anyhow::{Context, Result, anyhow, bail};
 use grammers_client::message::InputMessage;
 use grammers_client::update::{Article, CallbackQuery, InlineQuery, Update};
 use grammers_client::{Client, InvocationError, SenderPool, tl};
-use grammers_mtsender::{ConnectionParams, UpdatesConfiguration};
+use grammers_mtsender::ConnectionParams;
 use grammers_session::types::{PeerId, PeerRef};
 use tokio::sync::OnceCell;
 use tracing::{debug, info, warn};
 
 use crate::app::{App, guard};
 use crate::dispatch::explain;
+use crate::link;
 use crate::plugin::{Answer, Press};
 use crate::plugins::whisper;
 use crate::session::FileSession;
 use crate::ui::{CLOSE, View, plain, truncate};
-use crate::util::lock;
+use crate::util::{PANICKED, caught, lock};
 
 /// How long the bot has for an answer, which normally takes a fraction of this.
 const ANSWER: Duration = Duration::from_millis(2500);
@@ -91,6 +92,7 @@ pub async fn connect(
 ) -> Result<()> {
     let SenderPool { runner, updates, handle } =
         SenderPool::with_configuration(session.clone(), app.config.api_id, params);
+    let pool = handle.thin.clone();
     let client = Client::new(handle);
     tokio::spawn(runner.run());
     if !client.is_authorized().await? {
@@ -102,10 +104,9 @@ pub async fn connect(
     if me.bot_inline_placeholder().is_none() {
         bail!("mode inline @{username} belum aktif. Kirim /setinline ke @BotFather, lalu restart");
     }
-    let mut stream = client
-        .stream_updates(crate::wakeup::watch(updates), UpdatesConfiguration { catch_up: false })
-        .await
-        .map_err(|e| anyhow!("{e}"))?;
+    let source =
+        link::Source { client: client.clone(), handle: pool, session: session.clone(), updates };
+    let mut updates = link::listen(source, || false);
     let bot = Arc::new(Assistant {
         client,
         id: me.id(),
@@ -134,8 +135,8 @@ pub async fn connect(
                         }
                     });
                 }
-                u = stream.next() => match u {
-                    Ok(u) => {
+                u = updates.recv() => match u {
+                    Some(Ok(u)) => {
                         let Some(app) = weak.upgrade() else { return };
                         // Numbered here, where the order is certain; the tasks run in parallel.
                         let turn = match &u {
@@ -146,15 +147,12 @@ pub async fn connect(
                         };
                         tokio::spawn(on_update(app, bot.clone(), u, turn));
                     }
-                    Err(InvocationError::Dropped(why)) => {
+                    Some(Err(e)) => {
                         // Also the normal end, with a reason that says so.
-                        warn!("bot asisten berhenti: {why}");
+                        info!("bot asisten berhenti: {e:#}");
                         return;
                     }
-                    Err(e) => {
-                        warn!("bot asisten: {e}");
-                        tokio::time::sleep(Duration::from_secs(5)).await;
-                    }
+                    None => return,
                 }
             }
         }
@@ -338,7 +336,7 @@ impl Assistant {
                         from: q.sender_id(),
                         username: q.sender().and_then(|p| p.username()).map(str::to_string),
                     };
-                    run(&press).await
+                    caught(run(&press)).await.unwrap_or_else(|| Err(anyhow!(PANICKED)))
                 }
                 None => Err(anyhow!("tombol ini dari versi lama")),
             }

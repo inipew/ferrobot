@@ -184,6 +184,13 @@ Ringkasan AFK, catatan blokir, backup, `.logs`, dan salinan media untuk notes di
 - Siapa pun yang bisa push ke repo itu bisa menjalankan program di mesin bot. Jaga akun GitHub-nya
   dengan 2FA.
 
+### Kalau jaringan bermasalah
+
+- Belum ada jaringan saat bot menyala: bot menunggu dan mencoba lagi, tidak berhenti.
+- Koneksi putus: disambung lagi sendiri. Kalau koneksinya mati tanpa pemberitahuan, misalnya HP pindah dari
+  Wi-Fi ke data, bot menyadarinya dalam sekitar satu menit.
+- Kesalahan di satu command atau plugin tidak menghentikan yang lain. Rinciannya ada di `.logs`.
+
 ### Program pendukung
 
 ffmpeg, yt-dlp, Deno, tesseract, Poppler dan espeak-ng dipasang sendiri: satu menit setelah bot menyala,
