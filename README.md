@@ -32,7 +32,8 @@ yang masih berjalan. Menjalankannya lagi mengganti versi tanpa menyentuh config 
 `uninstall` menghapus service-nya; login dan data tetap ada. Bot berjalan sebagai user biasa `ferrobot`, jadi
 `.sh` tidak punya hak root.
 
-Kirim `.ping` di chat mana pun. `.help` menampilkan semua command, `.help ban` detailnya.
+Kirim `.ping` di chat mana pun. `.help` membuka menu command per kelompok,
+`.help grup` isi satu kelompok, `.help ban` detail satu command.
 
 `TG_API_ID`, `TG_API_HASH` dan `FERROBOT_PROXY` menimpa isi config. Log lebih detail:
 `RUST_LOG=debug`.

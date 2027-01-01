@@ -290,10 +290,12 @@ async fn aliases_and_suggestions() {
     assert!(command(&s, 3, ".alias ping help").await.contains("❌"));
     assert!(command(&s, 4, ".help pnig").await.contains("Maksudmu ping?"));
     assert!(command(&s, 5, ".help notes").await.contains("save"));
+    let t = command(&s, 16, ".help media").await;
+    assert!(t.contains("pdf: pdf") && !t.contains("admin: "), "{t}");
     command(&s, 6, ".unalias h").await;
     s.full(message(7, ME, false, ".h ban"));
     s.settle().await;
-    assert_eq!(edits(&s), 6);
+    assert_eq!(edits(&s), 7);
 }
 
 #[tokio::test]
@@ -489,11 +491,19 @@ async fn menus_work_with_the_helper_bot() {
         let w = s.world.lock().unwrap();
         let (to, text, keys) = &w.shown[0];
         assert!(*to == BUDI && text.starts_with(MARK) && text.contains("Ferrobot"));
-        assert!(keys.iter().flatten().any(|(l, d)| l == "admin" && d == "help:admin"));
+        assert!(keys[0].len() == 2 && keys[0][0] == ("• Grup •".into(), "help:@grup".into()));
         assert!(w.edits.is_empty());
+    }
+    s.press(ME, "help:@grup");
+    s.until("group page", |w| w.changed.len() == 1).await;
+    {
+        let keys = s.world.lock().unwrap().changed.remove(0).1;
+        assert_eq!(keys[0][0], ("✘ admin ✘".into(), "help:admin".into()));
+        assert_eq!(keys.last().unwrap()[0], ("« Kembali".into(), "help:".into()));
     }
     s.press(ME, "help:admin");
     s.until("plugin page", |w| w.changed.len() == 1).await;
+    assert_eq!(s.world.lock().unwrap().changed[0].1.last().unwrap()[0].1, "help:@grup");
     s.press(ME, "help:admin/1");
     s.until("next page", |w| w.changed.len() == 2).await;
     {

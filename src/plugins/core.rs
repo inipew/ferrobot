@@ -26,7 +26,7 @@ impl Plugin for Core {
             cmd!(
                 Sudo,
                 ["help"],
-                "[command|plugin]",
+                "[command|plugin|kelompok]",
                 "Daftar command, isi satu plugin, atau detail satu command",
                 help
             ),
@@ -71,38 +71,118 @@ impl Plugin for Core {
     }
 }
 
+/// The groups of the help menu: no more than fit on a phone at once, in alphabetical order.
+const GROUPS: &[(&str, &[&str])] = &[
+    (
+        "Grup",
+        &[
+            "admin",
+            "antispam",
+            "captcha",
+            "filters",
+            "globals",
+            "greetings",
+            "guard",
+            "nightmode",
+            "warns",
+        ],
+    ),
+    (
+        "Pesan",
+        &[
+            "afk",
+            "botpm",
+            "notes",
+            "pmpermit",
+            "reminders",
+            "schedule",
+            "snips",
+            "taglog",
+            "whisper",
+        ],
+    ),
+    ("Media", &["archive", "clips", "files", "ocr", "pdf", "pictures", "stickers", "tts", "ytdlp"]),
+    ("Alat", &["ai", "feeds", "internet", "misc", "profile", "scripts", "shell"]),
+    ("Sistem", &["autodel", "backup", "core", "deps", "speedtest", "status", "sysinfo", "update"]),
+];
+
+/// Leads to a group instead of a plugin.
+const GROUP: char = '@';
+
+fn group_button(name: &str) -> Button {
+    Button::call(format!("• {name} •"), "help", format!("{GROUP}{}", name.to_lowercase()))
+}
+
+/// The last row, which leads one step up.
+fn back(keys: Keyboard, to: &str) -> Keyboard {
+    keys.row([Button::call("« Kembali", "help", to), Button::call("• Tutup •", CLOSE, "")])
+}
+
+/// `admin: ban kick mute`, for where there are no buttons.
+fn summary(app: &App, plugins: &[&str]) -> Vec<String> {
+    let all = &app.registry.plugins;
+    let found = plugins.iter().filter_map(|n| all.iter().find(|(p, _)| p.name() == *n));
+    let line = |(p, cmds): &(Box<dyn Plugin>, Vec<Command>)| {
+        let names: Vec<_> = cmds.iter().map(|c| code(c.names[0]).to_string()).collect();
+        format!("{}: {}", b(p.name()), names.join(" "))
+    };
+    found.map(line).collect()
+}
+
+fn details(app: &App) -> crate::ui::Html {
+    let p = app.config.prefix;
+    raw(format!("Detail: {} atau {}", code(format!("{p}help ban")), code(format!("{p}help admin"))))
+}
+
 /// The main menu.
 pub fn menu(app: &App) -> View {
-    let p = app.config.prefix;
     let scripts = app.scripts.list();
     let plugins = &app.registry.plugins;
     let total: usize = plugins.iter().map(|(_, c)| c.len()).sum();
     let text = Text::new()
-        .title("🦀 Ferrobot")
-        .line(format!("{total} command, {} script", scripts.len()))
-        .hint("Pilih kelompok command:");
-    let names = plugins.iter().map(|(x, _)| x.name());
-    let names = names.chain((!scripts.is_empty()).then_some(OWN_SCRIPTS));
-    let keys = Keyboard::new().grid(3, names.map(|n| Button::call(n, "help", n))).close();
+        .title("🦀 Menu bantuan Ferrobot")
+        .blank()
+        .field("Pemilik", app.me.name.as_str())
+        .field("Plugin", plugins.len().to_string())
+        .field("Command", total.to_string())
+        .field("Script", scripts.len().to_string());
+    let mut buttons: Vec<_> = GROUPS.iter().map(|(name, _)| group_button(name)).collect();
+    if !scripts.is_empty() {
+        buttons.push(Button::call("• Script kamu •", "help", OWN_SCRIPTS));
+    }
+    let keys = Keyboard::new().grid(2, buttons).row([Button::call("• Tutup •", CLOSE, "")]);
 
-    let mut full = Text::new().title("🦀 Ferrobot").blank();
-    let list = |names: Vec<&str>| {
-        names.into_iter().map(|n| code(n).to_string()).collect::<Vec<_>>().join(" ")
-    };
-    for (plugin, cmds) in plugins {
-        let names = cmds.iter().map(|c| c.names[0]).collect();
-        full = full.line(raw(format!("{}: {}", b(plugin.name()), list(names))));
+    let mut full = Text::new().title("🦀 Ferrobot");
+    for (name, plugins) in GROUPS {
+        full = full.section(*name);
+        full = summary(app, plugins).into_iter().fold(full, |t, l| t.line(raw(l)));
     }
     if !scripts.is_empty() {
-        let names = scripts.iter().map(|(n, _)| n.as_str()).collect();
-        full = full.line(raw(format!("{}: {}", b("script kamu"), list(names))));
+        let names: Vec<_> = scripts.iter().map(|(n, _)| code(n).to_string()).collect();
+        full = full.section("Script kamu").line(raw(names.join(" ")));
     }
-    full = full.blank().line(raw(format!(
-        "Detail: {} atau {}",
-        code(format!("{p}help ban")),
-        code(format!("{p}help admin"))
-    )));
-    View::new(text).keys(keys).without_buttons(full)
+    View::new(text).keys(keys).without_buttons(full.blank().line(details(app)))
+}
+
+/// The plugins of one group.
+fn group_page(app: &App, name: &str) -> Option<View> {
+    let (name, plugins) = GROUPS.iter().find(|(n, _)| n.to_lowercase() == name)?;
+    let commands: usize = plugins
+        .iter()
+        .filter_map(|n| app.registry.plugins.iter().find(|(p, _)| p.name() == *n))
+        .map(|(_, c)| c.len())
+        .sum();
+    let text = Text::new()
+        .title(*name)
+        .blank()
+        .field("Plugin", plugins.len().to_string())
+        .field("Command", commands.to_string());
+    let buttons = plugins.iter().map(|n| Button::call(format!("✘ {n} ✘"), "help", *n));
+    let keys = back(Keyboard::new().grid(2, buttons), "");
+    let full = summary(app, plugins)
+        .into_iter()
+        .fold(Text::new().title(*name).blank(), |t, l| t.line(raw(l)));
+    Some(View::new(text).keys(keys).without_buttons(full.blank().line(details(app))))
 }
 
 /// Menu entry for the user's own scripts.
@@ -124,16 +204,23 @@ fn plugin_page(app: &App, name: &str, page: usize) -> Option<View> {
         }
     }
     let mut view = View::paged(&text, page, "help", name);
-    view.keys = view.keys.back("help", "");
+    let group = GROUPS.iter().find(|(_, all)| all.contains(&name));
+    let up = group.map(|(g, _)| format!("{GROUP}{}", g.to_lowercase())).unwrap_or_default();
+    view.keys = back(view.keys, &up);
     Some(view)
 }
+
+const GONE: &str = "menu itu sudah tidak ada";
 
 async fn press_help(p: &Press) -> Result<Answer> {
     if p.arg.is_empty() {
         return Ok(Answer::View(menu(&p.app)));
     }
+    if let Some(name) = p.arg.strip_prefix(GROUP) {
+        return group_page(&p.app, name).map(Answer::View).context(GONE);
+    }
     let (name, page) = p.page();
-    plugin_page(&p.app, name, page).map(Answer::View).context("menu itu sudah tidak ada")
+    plugin_page(&p.app, name, page).map(Answer::View).context(GONE)
 }
 
 async fn help(c: &Ctx) -> Result<()> {
@@ -149,6 +236,9 @@ async fn help(c: &Ctx) -> Result<()> {
     let Some(cmd) = c.app.registry.find(&wanted) else {
         if let Some((n, h)) = c.app.scripts.list().into_iter().find(|(n, _)| *n == wanted) {
             return c.show(Text::new().line(code(format!("{p}{n}"))).line(h)).await;
+        }
+        if let Some(view) = group_page(&c.app, &wanted) {
+            return c.show(view).await;
         }
         match c.app.registry.similar(&wanted) {
             Some(s) => bail!("tidak ada command {wanted}. Maksudmu {s}?"),
@@ -414,4 +504,21 @@ async fn shutdown(c: &Ctx) -> Result<()> {
     c.say("👋 Userbot dimatikan").await?;
     c.app.control.send(Control::Shutdown).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_plugin_is_in_one_group() {
+        let mut listed: Vec<_> = GROUPS.iter().flat_map(|(_, all)| all.iter().copied()).collect();
+        let mut real: Vec<_> = crate::plugins::all().iter().map(|p| p.name()).collect();
+        listed.sort_unstable();
+        real.sort_unstable();
+        assert_eq!(listed, real);
+        for (name, all) in GROUPS {
+            assert!(all.is_sorted() && all.len() <= 10, "{name}");
+        }
+    }
 }
