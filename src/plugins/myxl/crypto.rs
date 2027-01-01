@@ -223,7 +223,7 @@ pub fn header_ts(now: &jiff::Zoned) -> String {
 /// `YYYY-MM-DDTHH:mm:ss.mmm-0700`, used where a signature is built.
 pub fn sign_ts(now: &jiff::Zoned) -> String {
     let wib = now.with_time_zone(jiff::tz::TimeZone::fixed(jiff::tz::offset(7)));
-    format!("{}-0700", wib.strftime("%Y-%m-%dT%H:%M:%S.%3f"))
+    format!("{}+0700", wib.strftime("%Y-%m-%dT%H:%M:%S.%3f"))
 }
 
 /// A random UUID (version 4), for the request-id headers.
@@ -328,6 +328,6 @@ mod tests {
     fn header_timestamps() {
         let now: jiff::Zoned = "2027-01-01T10:20:30.456+07:00[Asia/Jakarta]".parse().unwrap();
         assert_eq!(header_ts(&now), "2027-01-01T10:20:30.45+07:00");
-        assert_eq!(sign_ts(&now), "2027-01-01T10:20:30.456-0700");
+        assert_eq!(sign_ts(&now), "2027-01-01T10:20:30.456+0700");
     }
 }

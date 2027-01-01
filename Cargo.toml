@@ -1,6 +1,6 @@
 [package]
 name = "ferrobot"
-version = "0.17.1"
+version = "0.17.2"
 edition = "2024"
 rust-version = "1.88"
 description = "Telegram userbot in native Rust over MTProto"

@@ -56,13 +56,22 @@ impl Client {
         if let Some(body) = body {
             req = req.body(body);
         }
-        let resp = req.send().await.map_err(tidy)?;
-        let status = resp.status().as_u16();
-        let bytes = resp.bytes().await.map_err(tidy)?;
-        if bytes.len() > MAX_RESPONSE {
-            bail!("jawaban MyXL terlalu besar");
+        // A hard ceiling on the whole exchange. reqwest's own timeout cannot cancel a blocking
+        // DNS lookup (getaddrinfo), which never returns on a device without /etc/resolv.conf and
+        // would otherwise hang the command until a restart; this timeout drops the request.
+        let whole = async {
+            let resp = req.send().await.map_err(tidy)?;
+            let status = resp.status().as_u16();
+            let bytes = resp.bytes().await.map_err(tidy)?;
+            if bytes.len() > MAX_RESPONSE {
+                bail!("jawaban MyXL terlalu besar");
+            }
+            Ok((status, bytes.to_vec()))
+        };
+        match tokio::time::timeout(Duration::from_secs(45), whole).await {
+            Ok(r) => r,
+            Err(_) => bail!("server MyXL tidak menjawab (timeout 45 detik — cek koneksi/DNS)"),
         }
-        Ok((status, bytes.to_vec()))
     }
 
     fn ciam_headers(&self, request_at: &str) -> Vec<(&'static str, String)> {

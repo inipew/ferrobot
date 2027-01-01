@@ -91,15 +91,16 @@ impl Plugin for MyXl {
     }
 
     async fn on_tick(&self, app: &Arc<App>) -> Result<()> {
-        let Some(cfg) = scheduled(&app.store) else { return Ok(()) };
-        if now() < cfg.next_at {
-            return Ok(());
-        }
-        // Push the next run forward first, so a slow round cannot pile up.
-        let _ = app.store.set(NS, "maint_next", &(now() + cfg.interval_hours * 3600));
-        let app2 = app.clone();
-        self.job.start("myxl refresh token", async move { refresh_all(&app2).await });
+        // Quota alerts run on their own clock, even when scheduled token refresh is off.
         self.maybe_alert(app);
+        if let Some(cfg) = scheduled(&app.store)
+            && now() >= cfg.next_at
+        {
+            // Push the next run forward first, so a slow round cannot pile up.
+            let _ = app.store.set(NS, "maint_next", &(now() + cfg.interval_hours * 3600));
+            let app2 = app.clone();
+            self.job.start("myxl refresh token", async move { refresh_all(&app2).await });
+        }
         Ok(())
     }
 }

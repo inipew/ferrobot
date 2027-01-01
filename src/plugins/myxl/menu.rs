@@ -30,7 +30,7 @@ fn home(app: &Arc<App>, mask: bool) -> View {
         let t = Text::new()
             .title("📱 MyXL")
             .blank()
-            .line("<i>Belum ada akun. Login dulu:</i>")
+            .line(raw("<i>Belum ada akun. Login dulu:</i>"))
             .line(code(format!("{}myxl login <nomor>", app.config.prefix)));
         return View::new(t).keys(Keyboard::new().close());
     };
@@ -174,7 +174,7 @@ fn saved(app: &Arc<App>) -> View {
         t = t.line(raw(format!("{}. <b>{}</b> — <code>Rp {}</code>", i + 1, esc(&pkg.name), format::rupiah(pkg.price))));
         keys = keys.row([Button::call(format!("🛒 {}", pkg.name), "myxlm", format!("buy:{i}"))]);
     }
-    t = t.blank().line("<i>Tekan untuk beli via pulsa; konfirmasi muncul sebelum ditagih.</i>");
+    t = t.blank().line(raw("<i>Tekan untuk beli via pulsa; konfirmasi muncul sebelum ditagih.</i>"));
     View::new(t).keys(keys.row([back()]))
 }
 
