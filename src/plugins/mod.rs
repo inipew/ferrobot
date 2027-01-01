@@ -4,6 +4,7 @@ mod admin;
 mod afk;
 mod ai;
 mod archive;
+pub mod autodel;
 mod backup;
 mod botpm;
 mod captcha;
@@ -61,6 +62,7 @@ pub fn all() -> Vec<Box<dyn Plugin>> {
         Box::new(snips::Snips),
         Box::new(whisper::Whispers),
         Box::new(core::Core),
+        Box::new(autodel::AutoDel),
         Box::new(admin::Admin),
         Box::new(warns::Warns),
         Box::new(notes::Notes),

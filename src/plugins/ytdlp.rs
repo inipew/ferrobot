@@ -154,7 +154,7 @@ async fn cookies(c: &Ctx) -> Result<()> {
                 Err(_) => bail!("belum ada cookies"),
             };
         }
-        _ => bail!("pakai: ytcookies, ytcookies semua, ytcookies hapus"),
+        _ => bail!("pilihannya `.ytcookies`, `.ytcookies semua`, atau `.ytcookies hapus`"),
     };
     let Some(m) = c.reply().await? else {
         let Ok(text) = tokio::fs::read_to_string(&jar).await else {
@@ -276,7 +276,9 @@ async fn video(c: &Ctx) -> Result<()> {
         false => ("720", c.args.as_str()),
     };
     if what.is_empty() {
-        bail!("pakai: yt <link atau judul>, atau yt 480 <link>");
+        bail!(
+            "link atau judulnya belum ditulis. Contoh: `.yt https://youtu.be/…`, atau `.yt 480 judul videonya`"
+        );
     }
     c.say("🔎 Mencari…").await?;
     let dir = Scratch::new(c)?;
@@ -292,7 +294,7 @@ async fn video(c: &Ctx) -> Result<()> {
 
 async fn song(c: &Ctx) -> Result<()> {
     if c.args.is_empty() {
-        bail!("pakai: song <link atau judul>");
+        bail!("link atau judulnya belum ditulis. Contoh: `.song judul lagunya`");
     }
     c.say("🔎 Mencari…").await?;
     let dir = Scratch::new(c)?;
@@ -311,7 +313,7 @@ async fn song(c: &Ctx) -> Result<()> {
 
 async fn search(c: &Ctx) -> Result<()> {
     if c.args.is_empty() {
-        bail!("pakai: yts <judul>");
+        bail!("judulnya belum ditulis. Contoh: `.yts belajar rust`");
     }
     c.say("🔎 Mencari…").await?;
     let mut p = base(c);

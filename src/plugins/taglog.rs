@@ -132,7 +132,7 @@ fn card(app: &App, m: &Message, user: Option<&User>, mine: Option<&Message>) -> 
 async fn press(p: &Press) -> Result<Answer> {
     let (what, rest) = split_first(&p.arg);
     let (chat, message) = split_first(rest);
-    let id = PeerId::from_bot_api_dialog_id(chat.parse()?).context("chat tidak valid")?;
+    let id = PeerId::from_bot_api_dialog_id(chat.parse()?).context("grup itu tidak dikenali")?;
     let store = &p.app.store;
     Ok(Answer::Toast(match what {
         "read" => {
@@ -169,7 +169,7 @@ async fn taglog(c: &Ctx) -> Result<()> {
                 store.set(QUIET, &key, &true)?;
             }
         }
-        _ => bail!("pakai: taglog on|off|sini"),
+        _ => bail!("pilihannya `.taglog on`, `.taglog off`, atau `.taglog sini`"),
     }
     let text = Text::new()
         .title("🔔 Log mention")

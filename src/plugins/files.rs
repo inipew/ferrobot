@@ -303,7 +303,7 @@ async fn ul(c: &Ctx) -> Result<()> {
         _ => (false, c.args.as_str()),
     };
     if arg.is_empty() {
-        bail!("pakai: ul <path>");
+        bail!("file mana? Contoh: `.ul downloads/foto.jpg`");
     }
     let path = Path::new(arg);
     let meta = tokio::fs::metadata(path).await.with_context(|| arg.to_string())?;

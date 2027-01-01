@@ -159,7 +159,7 @@ impl Plugin for Feeds {
 async fn add(c: &Ctx) -> Result<()> {
     let (url, _) = split_first(&c.args);
     if url.is_empty() {
-        bail!("pakai: rss https://…/feed");
+        bail!("link feed-nya belum ditulis. Contoh: `.rss https://contoh.com/feed`");
     }
     c.say("📰 Membaca feed…").await?;
     let (title, entries) = parse(&c.app.web.bytes(url).await?)?;

@@ -1,5 +1,7 @@
+use std::collections::BTreeMap;
 use std::fmt::Write;
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use grammers_client::message::Message;
@@ -8,26 +10,29 @@ use grammers_session::types::{PeerKind, PeerRef};
 
 use crate::app::App;
 use crate::ctx::{Ctx, Target, mention, split_first, topic_of};
+use crate::dispatch::explain;
 use crate::plugin::{ActionFn, Answer, Command, Plugin, Press};
-use crate::ui::{Button, Keyboard, Text, View};
+use crate::ui::{Button, Keyboard, Text, View, code, raw};
 use crate::util::{esc, fmt_duration, parse_duration};
-use crate::{action, cmd};
+use crate::{action, cmd, util};
 
 /// A slip of the finger must not empty years of history.
 const MAX_PURGE: usize = 5000;
-/// Above this many messages, `.purge` asks for a button press before deleting:
-/// a permanent mass-delete should never happen from one mistaken reply.
+/// Above this many messages, `.purge` asks first: a permanent mass-delete should never happen from
+/// one mistaken reply.
 const PURGE_CONFIRM: usize = 100;
-const PURGE_NS: &str = "purge";
+/// How long that question stands.
+const PURGE_WAIT: Duration = Duration::from_secs(300);
 
-/// A large purge held back, waiting for the owner to confirm with a button.
-#[derive(serde::Serialize, serde::Deserialize)]
+/// A large purge that waits for the owner's button press.
 struct PendingPurge {
     chat: PeerRef,
-    /// The `.purge` command message, deleted together with the rest on confirm.
-    anchor: i32,
     ids: Vec<i32>,
+    since: Instant,
 }
+
+/// Only in memory, so that an old button does nothing after a restart.
+static PURGES: Mutex<BTreeMap<String, PendingPurge>> = Mutex::new(BTreeMap::new());
 
 pub struct Admin;
 
@@ -64,7 +69,13 @@ impl Plugin for Admin {
             cmd!(Sudo, ["pin"], "", "Pin pesan yang di-reply", pin),
             cmd!(Sudo, ["unpin"], "", "Lepas pin pesan yang di-reply", unpin),
             cmd!(Sudo, ["del"], "", "Hapus pesan yang di-reply", del),
-            cmd!(Owner, ["purge"], "", "Hapus semua pesan dari yang di-reply sampai sini", purge),
+            cmd!(
+                Owner,
+                ["purge"],
+                "[yakin]",
+                "Hapus semua pesan dari yang di-reply sampai sini",
+                purge
+            ),
             cmd!(Owner, ["purgeme"], "<jumlah>", "Hapus N pesan terakhirmu di chat ini", purgeme),
         ]
     }
@@ -257,7 +268,7 @@ async fn zombies(c: &Ctx) -> Result<()> {
     let remove = match c.args.as_str() {
         "" => false,
         "hapus" => true,
-        _ => bail!("pakai: zombies, atau zombies hapus"),
+        _ => bail!("pilihannya `.zombies`, atau `.zombies hapus`"),
     };
     let chat = c.chat().await?;
     c.say("🧟 Memeriksa anggota…").await?;
@@ -388,6 +399,13 @@ fn removable(m: &Message, topic: Option<i32>) -> bool {
 }
 
 async fn purge(c: &Ctx) -> Result<()> {
+    let sure = match c.args.as_str() {
+        "" => false,
+        "yakin" => true,
+        _ => {
+            bail!("pilihannya `.purge`, atau `.purge yakin` untuk lebih dari {PURGE_CONFIRM} pesan")
+        }
+    };
     let first = c.need_reply().await?;
     let chat = c.chat().await?;
     let topic = topic_of(&c.msg);
@@ -409,37 +427,61 @@ async fn purge(c: &Ctx) -> Result<()> {
             bail!("lebih dari {MAX_PURGE} pesan. Reply ke pesan yang lebih dekat");
         }
     }
-    if ids.len() > PURGE_CONFIRM {
+    if ids.len() > PURGE_CONFIRM && !sure {
         return confirm_purge(c, ids).await;
     }
     delete_and_report(c, ids).await
 }
 
-/// Holds a big purge and shows a button, so the owner sees the count before
-/// anything is deleted for good.
+/// Shows how much would go, and a button to go ahead.
 async fn confirm_purge(c: &Ctx, ids: Vec<i32>) -> Result<()> {
     let chat = c.chat().await?;
-    let anchor = c.msg.id();
     let n = ids.len();
-    let key = format!("{}:{anchor}", chat.id);
-    c.app.store.set(PURGE_NS, &key, &PendingPurge { chat, anchor, ids })?;
+    let key = format!("{}:{}", chat.id, c.msg.id());
+    {
+        let mut all = util::lock(&PURGES);
+        all.retain(|_, p| p.since.elapsed() < PURGE_WAIT);
+        all.insert(key.clone(), PendingPurge { chat, ids, since: Instant::now() });
+    }
     let text = Text::new()
         .title("⚠️ Hapus banyak pesan")
-        .line(format!("Akan menghapus {n} pesan permanen — tidak bisa dibatalkan."))
-        .hint("Tekan untuk lanjut, atau tutup untuk batal.");
+        .line(format!("{n} pesan akan dihapus permanen dan tidak bisa dikembalikan."));
+    let again = format!("{}purge yakin", c.app.config.prefix);
+    let typed = text
+        .clone()
+        .blank()
+        .line(raw(format!("Kalau yakin, reply lagi pesan yang sama dengan {}", code(again))));
     let button = Button::call(format!("🗑 Hapus {n} pesan"), "purge", &key);
-    c.show(View::new(text).keys(Keyboard::new().row([button]).close())).await
+    let view = View::new(text.hint("Tombol ini berlaku 5 menit."))
+        .keys(Keyboard::new().row([button]).close())
+        .without_buttons(typed);
+    c.show(view).await
 }
 
 async fn press_purge(p: &Press) -> Result<Answer> {
-    let Some(pp) = p.app.store.get::<PendingPurge>(PURGE_NS, &p.arg) else {
-        return Ok(Answer::Toast("Konfirmasi sudah kedaluwarsa".into()));
+    let held = util::lock(&PURGES).remove(&p.arg).filter(|x| x.since.elapsed() < PURGE_WAIT);
+    let Some(PendingPurge { chat, ids, .. }) = held else {
+        let text = "⌛ Konfirmasi ini sudah kedaluwarsa. Tidak ada yang dihapus.";
+        return Ok(Answer::View(View::html(text)));
     };
-    p.app.store.remove(PURGE_NS, &p.arg)?;
-    let mut ids = pp.ids;
-    ids.push(pp.anchor);
-    let deleted = delete_ids(&p.app, pp.chat, &ids).await?;
-    Ok(Answer::View(View::html(format!("🧹 {deleted} pesan dihapus"))))
+    let n = ids.len();
+    let app = p.app.clone();
+    let mut work = tokio::spawn(async move { delete_ids(&app, chat, &ids).await });
+    // Telegram waits only a few seconds for the answer to a press.
+    if let Ok(done) = tokio::time::timeout(Duration::from_secs(5), &mut work).await {
+        return Ok(Answer::View(View::html(format!("🧹 {} pesan dihapus", done??))));
+    }
+    let app = p.app.clone();
+    tokio::spawn(async move {
+        let text = match work.await.unwrap_or_else(|e| Err(e.into())) {
+            Ok(n) => format!("🧹 Purge selesai: {n} pesan dihapus"),
+            Err(e) => format!("❌ Purge berhenti di tengah jalan: {}", esc(&explain(&e))),
+        };
+        if let Err(e) = app.notify(&View::html(text)).await {
+            tracing::warn!("{e:#}");
+        }
+    });
+    Ok(Answer::View(View::html(format!("🧹 Menghapus {n} pesan… Hasilnya dikabarkan."))))
 }
 
 async fn purgeme(c: &Ctx) -> Result<()> {

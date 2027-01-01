@@ -71,7 +71,7 @@ pub struct World {
     /// Each channel counts its own updates.
     channel_pts: HashMap<i64, i32>,
     pts: i32,
-    last_id: i32,
+    pub last_id: i32,
     pub channels_made: usize,
     /// The log channel was deleted.
     pub log_gone: bool,
@@ -697,7 +697,11 @@ impl World {
             }
             f::messages::EditMessage::CONSTRUCTOR_ID => {
                 let r = call!(f::messages::EditMessage);
-                self.edits.push(r.message.unwrap_or_default());
+                let text = r.message.unwrap_or_default();
+                if let Some(m) = self.messages.get_mut(&r.id) {
+                    m.message = text.clone();
+                }
+                self.edits.push(text);
                 Ok(no_updates())
             }
             f::messages::DeleteMessages::CONSTRUCTOR_ID => {

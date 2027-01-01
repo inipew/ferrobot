@@ -93,11 +93,16 @@ Setiap orang dibatasi 20 pesan per menit. Mengganti `bot_token` ke bot lain bera
 | update | `update` |
 | deps | `deps` |
 | backup | `backup` `restore` |
+| autodel | `autodel` |
 
 Target bisa lewat reply, `@username`, atau ID. Durasi: `30m`, `2h`, `7d`.
 
-- **`.purge` banyak pesan:** kalau yang akan terhapus lebih dari 100 pesan, bot menampilkan
-  tombol konfirmasi dengan jumlahnya dulu — penghapusan permanen tidak jalan sampai ditekan.
+- **`.purge` lebih dari 100 pesan** menampilkan jumlahnya dan meminta konfirmasi dulu. Tombolnya berlaku
+  5 menit dan hangus kalau bot dimulai ulang. Tanpa bot asisten: ulangi dengan `.purge yakin`.
+- **Chat tetap rapi:** `.autodel on` menghapus hasil command kecil (`.ping`, `.help`, `.status` dan
+  sejenisnya) dan semua pesan error setelah 30 detik. `.autodel 1m` mengubah waktunya, `.autodel whois`
+  menambah atau mengeluarkan satu command. Pesan yang sudah kamu edit dan panel yang tombolnya sudah
+  dipakai tidak dihapus.
 - **Salah ketik?** Edit pesannya. Command dijalankan dari hasil edit (sampai 10 menit).
 - **Alias:** `.alias b ban 1d`, lalu `.b spam`
 - **Batalkan:** reply `.cancel` ke command yang masih jalan, atau lihat `.tasks`

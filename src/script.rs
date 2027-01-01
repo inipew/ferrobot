@@ -445,7 +445,7 @@ mod tests {
         assert_eq!(run("sandi", "buka hex 68 69", "").await.unwrap(), "<code>hi</code>");
         assert_eq!(run("sandi", "rot13 Uryyb", "").await.unwrap(), "<code>Hello</code>");
         assert!(run("sandi", "buka hex zz", "").await.unwrap_err().contains("bukan hex"));
-        assert!(run("sandi", "x y", "").await.unwrap_err().starts_with("pakai: b64"));
+        assert!(run("sandi", "x y", "").await.unwrap_err().contains("sandi b64 halo"));
         let t = run("kata", "", "kopi, kopi dan teh.\nKopi!").await.unwrap();
         assert!(t.contains("Kata: 5") && t.contains("Baris: 2") && t.contains("kopi: 3×"), "{t}");
         assert_eq!(run("ganti", "a | o", "makan").await.unwrap(), "mokon");

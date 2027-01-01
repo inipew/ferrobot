@@ -124,7 +124,7 @@ async fn sh(c: &Ctx) -> Result<()> {
         bail!("shell dimatikan. Set enable_shell = true di config.toml lalu restart");
     }
     if c.args.is_empty() {
-        bail!("pakai: sh <perintah>");
+        bail!("perintahnya belum ditulis. Contoh: `.sh uptime`");
     }
     let head = format!("<pre>$ {}</pre>", esc(&c.args));
     c.say(format!("{head}\n⏳")).await?;

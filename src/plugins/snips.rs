@@ -96,7 +96,9 @@ async fn snip(c: &Ctx) -> Result<()> {
         _ => esc(text),
     };
     if html.is_empty() {
-        bail!("pakai: snip <nama> <teks>, atau reply ke pesan teks");
+        bail!(
+            "isinya belum ada. Contoh: `.snip rek 123-456`, atau reply ke pesan teks dengan `.snip rek`"
+        );
     }
     c.app.store.set(NS, &name, &html)?;
     c.say(format!("✂️ Tersimpan, tulis <code>${}</code> di pesanmu", esc(&name))).await

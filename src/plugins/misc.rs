@@ -174,7 +174,7 @@ async fn translate(c: &Ctx) -> Result<()> {
 
 async fn react(c: &Ctx) -> Result<()> {
     if c.args.is_empty() {
-        bail!("pakai: react <emoji>");
+        bail!("emojinya belum ditulis. Contoh: `.react 👍`");
     }
     c.need_reply().await?.react(c.args.as_str()).await?;
     c.delete_command().await

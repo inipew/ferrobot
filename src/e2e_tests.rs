@@ -617,6 +617,102 @@ async fn purge_stays_in_its_topic() {
     assert!(t.contains("topik yang sama") && gone.is_empty(), "{t}");
 }
 
+fn many(s: &Server) {
+    let mut w = s.world.lock().unwrap();
+    for id in 1000..1150 {
+        w.messages.insert(id, in_group(id, BUDI, "ramai"));
+    }
+}
+
+#[tokio::test]
+async fn big_purges_ask_first() {
+    let s = start().await.with_helper().await;
+    many(&s);
+    s.full(replying(in_group(2000, ME, ".purge"), 1000));
+    s.until("question", |w| !w.shown.is_empty() && w.deleted == [2000]).await;
+    let (text, data) = {
+        let w = s.world.lock().unwrap();
+        let (_, text, keys) = &w.shown[0];
+        (text.clone(), keys[0][0].1.clone())
+    };
+    assert!(text.contains("150 pesan"), "{text}");
+    s.press(ME, &data);
+    s.until("done", |w| w.changed.len() == 1).await;
+    s.press(ME, &data);
+    s.until("only once", |w| w.changed.len() == 2).await;
+    let w = s.world.lock().unwrap();
+    assert!(w.changed[0].0.contains("150 pesan dihapus"), "{:?}", w.changed[0]);
+    assert!(w.changed[1].0.contains("kedaluwarsa"));
+    let mut gone = w.deleted[1..].to_vec();
+    gone.sort();
+    assert_eq!(gone, (1000..1150).collect::<Vec<_>>());
+}
+
+#[tokio::test]
+async fn big_purges_work_without_buttons() {
+    let s = start().await;
+    many(&s);
+    s.full(replying(in_group(3000, ME, ".purge"), 1000));
+    s.until("question", |w| w.edits.len() == 1).await;
+    {
+        let w = s.world.lock().unwrap();
+        assert!(w.edits[0].contains(".purge yakin") && w.deleted.is_empty(), "{}", w.edits[0]);
+    }
+    s.full(replying(in_group(3001, ME, ".purge yakin"), 1000));
+    s.until("done", |w| w.edits.len() == 2).await;
+    // With the question, which is in between.
+    assert!(s.world.lock().unwrap().edits[1].contains("151 pesan dihapus"));
+}
+
+#[tokio::test]
+async fn small_results_go_away() {
+    let s = start().await;
+    command(&s, 1, ".ping").await;
+    let t = command(&s, 2, ".autodel 30s").await;
+    assert!(t.contains("aktif") && t.contains("ping"), "{t}");
+    s.app.store.set("autodel", "delay", &1).unwrap();
+    s.full(message(3, ME, false, ".ping"));
+    s.full(message(4, ME, false, ".whois"));
+    s.full(message(5, ME, false, ".cuaca"));
+    s.full(message(6, ME, false, ".cuaca"));
+    s.until("errors", |w| w.edits.iter().filter(|e| e.contains(".cuaca bandung")).count() == 2)
+        .await;
+    // Corrected into an ordinary message before the time is up.
+    s.world.lock().unwrap().messages.get_mut(&6).unwrap().message = "besok ya".into();
+    s.until("removed", |w| w.deleted.contains(&3) && w.deleted.contains(&5)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    let mut gone = s.world.lock().unwrap().deleted.clone();
+    gone.sort();
+    assert_eq!(gone, [3, 5]);
+
+    assert!(command(&s, 7, ".autodel whois").await.contains("whois"));
+    assert!(!command(&s, 8, ".autodel ping").await.contains("ping"));
+    assert!(command(&s, 9, ".autodel off").await.contains("mati"));
+}
+
+#[tokio::test]
+async fn panels_go_away_unless_used() {
+    let s = start().await.with_helper().await;
+    s.app.store.set("autodel", "on", &true).unwrap();
+    s.app.store.set("autodel", "delay", &1).unwrap();
+    s.full(message(1, BUDI, true, ".help"));
+    s.until("menu", |w| !w.shown.is_empty() && w.deleted == [1]).await;
+    let put = |text: String| {
+        let mut w = s.world.lock().unwrap();
+        let id = w.last_id;
+        w.messages.insert(id, message(id, BUDI, true, &text));
+        id
+    };
+    let shown = |n: usize| s.world.lock().unwrap().shown[n].1.clone();
+    let id = put(shown(0));
+    s.until("gone", |w| w.deleted.contains(&id)).await;
+    s.full(message(2, BUDI, true, ".help"));
+    s.until("menu", |w| w.shown.len() == 2 && w.deleted.contains(&2)).await;
+    let id = put("halaman lain".into());
+    tokio::time::sleep(std::time::Duration::from_millis(1600)).await;
+    assert!(!s.world.lock().unwrap().deleted.contains(&id));
+}
+
 #[tokio::test]
 async fn antiflood_punishes_members_only() {
     let s = start().await;

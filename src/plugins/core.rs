@@ -232,7 +232,7 @@ async fn logchat(c: &Ctx) -> Result<()> {
         "sini" => set(c.chat().await?)?,
         "saved" => set(c.app.me.peer)?,
         "baru" => drop(c.app.store.remove(LOG, "chat")?),
-        _ => bail!("pakai: logchat [sini|saved|baru]"),
+        _ => bail!("pilihannya `.logchat sini`, `.logchat saved`, atau `.logchat baru`"),
     }
     let now = if c.args == "baru" {
         c.app.log("📒 Log Ferrobot dikirim ke sini").await?;
@@ -277,7 +277,7 @@ async fn sudo(c: &Ctx) -> Result<()> {
                 c.say(format!("✅ {} bukan lagi sudo user", t.link())).await
             }
         }
-        _ => bail!("pakai: sudo [add|del]"),
+        _ => bail!("pilihannya `.sudo add` atau `.sudo del`, sambil reply ke orangnya"),
     }
 }
 
@@ -365,7 +365,7 @@ async fn cancel(c: &Ctx) -> Result<()> {
             c.app.tasks.cancel(|t| t.chat == c.msg.peer_id() && t.message == id)
         }
         n => {
-            let n: u32 = n.parse().context("nomor tidak valid")?;
+            let n: u32 = n.parse().context("tulis nomor dari `.tasks`. Contoh: `.cancel 3`")?;
             c.app.tasks.cancel(|t| t.id == n && !is_self(c, t))
         }
     };

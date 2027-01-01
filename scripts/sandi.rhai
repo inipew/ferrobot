@@ -20,7 +20,7 @@ fn run(ctx) {
         "b64" => if open { unb64(text) } else { b64(text) },
         "hex" => if open { unhex(text) } else { hex(text) },
         "rot13" => rot13(text),
-        _ => throw "pakai: b64, hex atau rot13; buka b64 untuk kebalikannya"
+        _ => throw "jenisnya belum ditulis. Contoh: sandi b64 halo, sandi rot13 halo, atau sandi buka b64 aGFsbw=="
     };
     #{ html: `<code>${esc(out)}</code>` }
 }

@@ -144,7 +144,7 @@ async fn quote(c: &Ctx) -> Result<()> {
         match w.parse::<usize>() {
             Ok(n) if (1..=MAX_QUOTES).contains(&n) => count = n,
             _ if w == "foto" => as_photo = true,
-            _ => bail!("pakai: q, q 3 (maksimal {MAX_QUOTES}), q foto"),
+            _ => bail!("pilihannya `.q`, `.q 3` (maksimal {MAX_QUOTES} pesan), atau `.q foto`"),
         }
     }
     let mut messages = vec![first.clone()];
@@ -239,7 +239,7 @@ pub async fn picture(c: &Ctx, m: &Message) -> Result<(Vec<u8>, bool)> {
 async fn meme(c: &Ctx) -> Result<()> {
     let (top, bottom) = c.args.split_once('|').unwrap_or((&c.args, ""));
     if top.trim().is_empty() && bottom.trim().is_empty() {
-        bail!("pakai: meme <atas> | <bawah>");
+        bail!("teksnya belum ditulis. Contoh: `.meme teks atas | teks bawah`");
     }
     let (top, bottom) = (truncate(top, 200), truncate(bottom, 200));
     let (bytes, sticker) = picture(c, &c.need_reply().await?).await?;

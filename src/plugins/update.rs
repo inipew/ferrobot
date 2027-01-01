@@ -133,7 +133,9 @@ async fn command(c: &Ctx) -> Result<()> {
             c.app.store.remove(NS, "next")?;
             c.say("🔕 Tidak lagi mengecek versi baru").await
         }
-        _ => bail!("pakai: update, update pasang, update balik, atau update kabari on"),
+        _ => bail!(
+            "pilihannya `.update`, `.update pasang`, `.update balik`, atau `.update kabari on`"
+        ),
     }
 }
 

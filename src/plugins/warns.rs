@@ -124,7 +124,9 @@ async fn warnset(c: &Ctx) -> Result<()> {
             c.app.store.set("warnlimit", &chat, &n)?;
         }
         ("aksi", v @ ("mute" | "kick" | "ban")) => c.app.store.set("warnaction", &chat, &v)?,
-        _ => bail!("pakai: warnset limit 3, atau warnset aksi mute|kick|ban"),
+        _ => bail!(
+            "pengaturan itu tidak ada. Contoh: `.warnset limit 3`, atau `.warnset aksi mute` (bisa juga kick, ban)"
+        ),
     }
     let (limit, action) = rules(&c.app, c.msg.peer_id());
     c.say(format!("<b>Peringatan di grup ini</b>\nBatas: {limit}\nTindakan: {action}")).await

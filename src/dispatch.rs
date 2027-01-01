@@ -138,7 +138,9 @@ async fn run(app: Arc<App>, msg: Message, mine: bool, call: Call) {
         _ = ticket.cancelled() => Err(anyhow!("dibatalkan")),
     };
     drop(ticket);
+    let failed = result.is_err();
     report(&ctx, &call.name, result).await;
+    crate::plugins::autodel::after(&ctx, &call.name, failed);
 }
 
 /// Timed work of the plugins.
@@ -167,9 +169,25 @@ fn is_sudo(app: &App, sender: Option<PeerId>) -> bool {
 async fn report(ctx: &Ctx, name: &str, result: Result<()>) {
     let Err(e) = result else { return };
     warn!(command = name, "{e:#}");
-    if let Err(e) = ctx.say(format!("❌ {}", esc(&explain(&e)))).await {
+    if let Err(e) = ctx.say(format!("❌ {}", examples(&explain(&e), ctx.app.config.prefix))).await
+    {
         warn!(command = name, "could not report the error: {e:#}");
     }
+}
+
+/// Error texts name commands as `` `.ban 1d` ``. Shown with the real prefix, and as code, which a
+/// tap copies.
+fn examples(text: &str, prefix: char) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once("`.")
+        && let Some((command, tail)) = after.split_once('`')
+    {
+        out += &format!("{}<code>{}</code>", esc(before), esc(&format!("{prefix}{command}")));
+        rest = tail;
+    }
+    out.push_str(&esc(rest));
+    out
 }
 
 /// Turns the most common Telegram errors into something readable.
@@ -203,6 +221,15 @@ mod tests {
     fn aliases() {
         assert_eq!(expand("ban 1d", "spam"), ("ban".into(), "1d spam".into()));
         assert_eq!(expand("Ping", ""), ("ping".into(), "".into()));
+    }
+
+    #[test]
+    fn examples_in_errors() {
+        assert_eq!(
+            examples("kota <?>. Contoh: `.cuaca a`, atau `.wiki b`.", '!'),
+            "kota &lt;?&gt;. Contoh: <code>!cuaca a</code>, atau <code>!wiki b</code>."
+        );
+        assert_eq!(examples("a `b` `.c", '.'), "a `b` `.c");
     }
 
     #[test]

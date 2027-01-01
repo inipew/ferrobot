@@ -432,7 +432,9 @@ async fn unblacklist(c: &Ctx) -> Result<()> {
     need_group(c)?;
     let gone = words(&c.args);
     if gone.is_empty() {
-        bail!("pakai: unblacklist <kata, kata>, atau unblacklist semua");
+        bail!(
+            "katanya belum ditulis. Contoh: `.unblacklist judi, slot`, atau `.unblacklist semua`"
+        );
     }
     let all = c.args == "semua";
     let mut n = 0;
@@ -450,7 +452,7 @@ async fn cleanservice(c: &Ctx) -> Result<()> {
         "" => return show(c).await,
         "on" => true,
         "off" => false,
-        _ => bail!("pakai: cleanservice on|off"),
+        _ => bail!("pilihannya `.cleanservice on` atau `.cleanservice off`"),
     };
     change(&c.app, c.msg.peer_id(), |r| r.clean = on)?;
     show(c).await
@@ -529,7 +531,7 @@ fn panel(app: &App, chat: PeerId) -> View {
 
 async fn press(p: &Press) -> Result<Answer> {
     let (chat, key) = split_first(&p.arg);
-    let chat = PeerId::from_bot_api_dialog_id(chat.parse()?).context("chat tidak valid")?;
+    let chat = PeerId::from_bot_api_dialog_id(chat.parse()?).context("grup itu tidak dikenali")?;
     let mut known = true;
     change(&p.app, chat, |r| match key {
         "flood" => r.flood = !r.flood,

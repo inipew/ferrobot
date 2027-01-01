@@ -5,7 +5,7 @@
 //! on a phone, and must hold up neither the bot nor other readers.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -78,14 +78,36 @@ impl Inner {
     }
 }
 
+/// Removes what plugins that no longer exist left behind. MyXL kept account tokens, which would
+/// otherwise go out with every backup.
+fn drop_obsolete(data: &mut Data) -> bool {
+    let before = data.len();
+    data.retain(|ns, _| ns != "myxl" && !ns.starts_with("myxl:") && ns != "purge");
+    data.len() != before
+}
+
+/// The same for the copy that `import` leaves.
+fn clean_old_copy(path: &Path) {
+    let Ok(bytes) = std::fs::read(path) else { return };
+    let Ok(mut data) = serde_json::from_slice::<Data>(&bytes) else { return };
+    if drop_obsolete(&mut data)
+        && let Err(e) =
+            serde_json::to_vec(&data).map_err(Into::into).and_then(|b| write_private(path, &b))
+    {
+        error!("{}: {e:#}", path.display());
+    }
+}
+
 impl Store {
     pub fn open(path: PathBuf) -> Result<Self> {
-        let data = match std::fs::read(&path) {
+        let mut data = match std::fs::read(&path) {
             Ok(b) => serde_json::from_slice(&b)
                 .with_context(|| format!("{} is damaged", path.display()))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Data::new(),
             Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
         };
+        let dropped = drop_obsolete(&mut data);
+        clean_old_copy(&path.with_extension("bak"));
         let inner = Arc::new(Inner {
             path,
             data: Mutex::new(data),
@@ -95,7 +117,12 @@ impl Store {
         });
         let own = inner.clone();
         let writer = std::thread::Builder::new().name("store".into()).spawn(move || own.work())?;
-        Ok(Self { inner, writer: Some(writer) })
+        let store = Self { inner, writer: Some(writer) };
+        if dropped {
+            store.changed()?;
+            store.flush()?;
+        }
+        Ok(store)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Data> {
@@ -180,7 +207,9 @@ impl Store {
 
     /// Replaces everything. The previous content is kept next to the file as `store.bak`.
     pub fn import(&self, data: Value) -> Result<()> {
-        let new: Data = serde_json::from_value(data).context("isi backup tidak valid")?;
+        let mut new: Data = serde_json::from_value(data).context("isi backup tidak valid")?;
+        // A backup from back then must not bring it back.
+        drop_obsolete(&mut new);
         let old = serde_json::to_vec(&*self.lock())?;
         write_private(&self.inner.path.with_extension("bak"), &old)?;
         *self.lock() = new;
@@ -280,6 +309,25 @@ mod tests {
         assert_eq!(s.keys("x"), ["3"]);
         s.retain("x", |_, _: String| false).unwrap();
         assert!(s.is_empty("x"));
+    }
+
+    /// Also from an old backup, and from the copy that restoring one leaves.
+    #[test]
+    fn tokens_of_removed_plugins_go_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, bak) = (dir.path().join("s.json"), dir.path().join("s.bak"));
+        let old = r#"{"myxl":{"active":"62"},"myxl:acc":{"62":"TOKEN"},"purge":{"a":1},
+            "notes":{"myxl":"TETAP"}}"#;
+        std::fs::write(&p, old).unwrap();
+        std::fs::write(&bak, old).unwrap();
+        let s = Store::open(p.clone()).unwrap();
+        for file in [&p, &bak] {
+            let now = std::fs::read_to_string(file).unwrap();
+            assert!(!now.contains("TOKEN") && now.contains("TETAP"), "{now}");
+        }
+        s.import(serde_json::from_str(old).unwrap()).unwrap();
+        assert!(!s.has("myxl:acc", "62") && !s.has("purge", "a") && s.has("notes", "myxl"));
+        assert!(!std::fs::read_to_string(&p).unwrap().contains("TOKEN"));
     }
 
     #[test]

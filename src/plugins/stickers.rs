@@ -418,7 +418,7 @@ async fn unkang(c: &Ctx) -> Result<()> {
 }
 
 async fn set_emoji(c: &Ctx) -> Result<()> {
-    let emoji = emoji_in(&c.args).context("pakai: setemoji <emoji>")?;
+    let emoji = emoji_in(&c.args).context("emojinya belum ditulis. Contoh: `.setemoji 🔥`")?;
     let s = replied_sticker(c).await?;
     c.app
         .client
@@ -439,7 +439,7 @@ async fn pack(c: &Ctx) -> Result<()> {
         "" => {}
         "judul" => {
             if rest.is_empty() {
-                bail!("pakai: pack judul <teks>");
+                bail!("judulnya belum ditulis. Contoh: `.pack judul Koleksiku`");
             }
             cur.title = Some(rest.into());
             let name = cur.short_name(c.app.me.id);
@@ -461,7 +461,7 @@ async fn pack(c: &Ctx) -> Result<()> {
                 cur.save(&c.app)?;
             }
         }
-        _ => bail!("pakai: pack, pack judul <teks>, atau pack baru"),
+        _ => bail!("pilihannya `.pack`, `.pack judul Koleksiku`, atau `.pack baru`"),
     }
     let packs = cur.packs.iter().map(|p| link(p, &format!("https://t.me/addstickers/{p}")));
     let text = Text::new()

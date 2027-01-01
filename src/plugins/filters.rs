@@ -104,7 +104,7 @@ async fn add(c: &Ctx) -> Result<()> {
     let keys: Vec<_> =
         key.split(',').map(|k| k.trim().to_lowercase()).filter(|k| !k.is_empty()).collect();
     if keys.is_empty() {
-        bail!("pakai: filter <kata> | <jawaban>");
+        bail!("kata pemicunya belum ditulis. Contoh: `.filter halo | Hai {{name}}`");
     }
     let content = Content::capture(c, text.trim()).await?;
     for key in &keys {

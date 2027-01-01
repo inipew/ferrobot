@@ -270,9 +270,11 @@ async fn afkset(c: &Ctx) -> Result<()> {
         ("pm" | "grup", "on" | "off") => c.app.store.set(SETTINGS, key, &(value == "on"))?,
         ("jeda", v) => match parse_duration(v) {
             Some(d) => c.app.store.set(SETTINGS, "jeda", &d.as_secs())?,
-            None => bail!("contoh: afkset jeda 10m"),
+            None => bail!("jedanya tidak dikenali. Contoh: `.afkset jeda 10m`"),
         },
-        _ => bail!("pakai: afkset pm on|off, afkset grup on|off, atau afkset jeda 10m"),
+        _ => bail!(
+            "pengaturan itu tidak ada. Contoh: `.afkset pm off`, `.afkset grup on`, atau `.afkset jeda 10m`"
+        ),
     }
     c.show(panel(&c.app).await?).await
 }

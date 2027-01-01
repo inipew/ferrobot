@@ -11,7 +11,7 @@ use tokio::sync::{Mutex, OnceCell};
 
 use crate::app::{App, guard};
 use crate::ui::{View, to_html};
-use crate::util::{MAX_MESSAGE, esc, utf16_len};
+use crate::util::{MAX_MESSAGE, esc, lock, utf16_len};
 
 /// Everything a command handler needs.
 pub struct Ctx {
@@ -22,6 +22,8 @@ pub struct Ctx {
     replied: OnceCell<Option<Message>>,
     /// The reply being used as output when the command came from a sudo user.
     output: Mutex<Option<Message>>,
+    /// The message with the result and its text, for `autodel`.
+    shown: std::sync::Mutex<Option<(i32, String)>>,
 }
 
 /// A user (or channel) that a command acts upon.
@@ -80,7 +82,15 @@ pub fn reply_id_of(m: &Message) -> Option<i32> {
 
 impl Ctx {
     pub fn new(app: Arc<App>, msg: Message, mine: bool, args: String) -> Self {
-        Self { app, msg, mine, args, replied: OnceCell::new(), output: Mutex::new(None) }
+        Self {
+            app,
+            msg,
+            mine,
+            args,
+            replied: OnceCell::new(),
+            output: Mutex::new(None),
+            shown: Default::default(),
+        }
     }
 
     pub async fn chat(&self) -> Result<PeerRef> {
@@ -129,24 +139,41 @@ impl Ctx {
         // Guarded because edited messages are read as commands too.
         let body =
             InputMessage::new().html(guard(html, self.app.config.prefix)).link_preview(false);
+        let mut id = self.msg.id();
         let edited = if self.mine {
             self.msg.edit(body).await
         } else {
             let mut out = self.output.lock().await;
             match out.as_ref() {
-                Some(m) => m.edit(body).await,
+                Some(m) => {
+                    id = m.id();
+                    m.edit(body).await
+                }
                 None => {
                     let sent =
                         self.app.send(self.chat().await?, Some(self.msg.id()), html, None).await?;
+                    id = sent.id();
                     *out = Some(sent);
                     Ok(())
                 }
             }
         };
         match edited {
-            Err(InvocationError::Rpc(e)) if e.is("MESSAGE_NOT_MODIFIED") => Ok(()),
-            other => Ok(other?),
+            Err(InvocationError::Rpc(e)) if e.is("MESSAGE_NOT_MODIFIED") => {}
+            other => other?,
         }
+        self.remember(id, html);
+        Ok(())
+    }
+
+    fn remember(&self, id: i32, html: &str) {
+        let (text, _) = parse_html_message(&guard(html, self.app.config.prefix));
+        *lock(&self.shown) = Some((id, text));
+    }
+
+    /// The message that shows the result, and its text.
+    pub fn shown(&self) -> Option<(i32, String)> {
+        lock(&self.shown).clone()
     }
 
     /// Shows a view. With buttons it becomes a new message, which replaces the command; where they
@@ -158,7 +185,12 @@ impl Ctx {
             && let Some(bot) = self.app.assistant.get()
         {
             match bot.show(&self.app, self.chat().await?, self.anchor(), &view).await {
-                Ok(_) => return self.delete_command().await,
+                Ok(id) => {
+                    if let Some(id) = id {
+                        self.remember(id, &view.html);
+                    }
+                    return self.delete_command().await;
+                }
                 Err(e) => tracing::warn!("tombol tidak bisa ditampilkan di sini: {e:#}"),
             }
         }
@@ -204,7 +236,8 @@ impl Ctx {
         }
 
         if let Some((user_id, end)) = self.text_mention() {
-            let id = PeerId::user(user_id).context("ID tidak valid")?;
+            let id = PeerId::user(user_id)
+                .context("ID itu tidak dikenali. Pakai @username, atau reply ke pesannya")?;
             let units: Vec<u16> = self.msg.text().encode_utf16().skip(end).collect();
             let rest = String::from_utf16_lossy(&units).trim().to_string();
             return self.target_from_ref(self.app.known_peer(id).await?, rest).await;
@@ -216,7 +249,8 @@ impl Ctx {
             return Ok(Target { peer, name: peer_name(&p), rest: rest.into() });
         }
         if let Ok(n) = first.parse::<i64>() {
-            let id = PeerId::from_bot_api_dialog_id(n).context("ID tidak valid")?;
+            let id = PeerId::from_bot_api_dialog_id(n)
+                .context("ID itu tidak dikenali. Pakai @username, atau reply ke pesannya")?;
             return self.target_from_ref(self.app.known_peer(id).await?, rest.into()).await;
         }
         bail!("siapa? Reply ke pesannya, atau tulis @username / ID")

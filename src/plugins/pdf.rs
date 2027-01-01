@@ -207,7 +207,7 @@ async fn pdf(c: &Ctx) -> Result<()> {
             let caption = format!("📕 {} dari {count} halaman", list.len());
             send(c, &dir.0.join("out.pdf"), &format!("{stem}-potongan.pdf"), &caption).await
         }
-        _ => bail!("pakai: pdf teks, pdf foto 1-3, pdf ambil 2-5, atau pdf gabung"),
+        _ => bail!("pilihannya `.pdf teks`, `.pdf foto 1-3`, `.pdf ambil 2-5`, atau `.pdf gabung`"),
     }
 }
 

@@ -212,7 +212,7 @@ async fn backup(c: &Ctx) -> Result<()> {
     match split_first(&c.args) {
         ("", _) => {}
         ("auto" | "otomatis", args) => return automatic(c, args).await,
-        _ => bail!("pakai: backup, atau backup auto tiap hari 03:00"),
+        _ => bail!("pilihannya `.backup`, atau `.backup auto tiap hari 03:00`"),
     }
     let bytes = serde_json::to_vec_pretty(&archive(&c.app)?)?;
     c.app.log_file(&file_name(&c.app), &bytes).await?;

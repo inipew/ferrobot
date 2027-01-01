@@ -146,8 +146,10 @@ async fn nightmode(c: &Ctx) -> Result<()> {
     if !c.args.is_empty() {
         let times: Vec<_> = c.args.split([' ', '-']).filter(|s| !s.is_empty()).collect();
         let [from, to] = times[..] else { bail!("contoh: nightmode 23:00 06:00") };
-        let from = parse_time(from).context("jam mulai tidak valid")?;
-        let to = parse_time(to).context("jam selesai tidak valid")?;
+        let from = parse_time(from)
+            .context("jam mulainya tidak dikenali. Contoh: `.nightmode 23:00 06:00`")?;
+        let to = parse_time(to)
+            .context("jam selesainya tidak dikenali. Contoh: `.nightmode 23:00 06:00`")?;
         if from == to {
             bail!("jam mulai dan selesai sama");
         }

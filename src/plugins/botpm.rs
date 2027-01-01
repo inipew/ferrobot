@@ -82,7 +82,7 @@ async fn switch(app: &App, bot: &Assistant, to: &str) -> Result<()> {
     let on = match to {
         "on" => true,
         "off" => false,
-        _ => bail!("pakai: botpm on atau botpm off"),
+        _ => bail!("pilihannya `.botpm on` atau `.botpm off`"),
     };
     if on && !bot.relays(app) {
         // Otherwise messages from other people would get lost.

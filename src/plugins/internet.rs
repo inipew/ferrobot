@@ -85,7 +85,7 @@ fn sky(code: i64) -> &'static str {
 
 async fn weather(c: &Ctx) -> Result<()> {
     if c.args.is_empty() {
-        bail!("pakai: cuaca <kota>");
+        bail!("kotanya belum ditulis. Contoh: `.cuaca bandung`");
     }
     let web = &c.app.web;
     let query = [("name", c.args.as_str()), ("count", "1"), ("language", "id")];
@@ -155,7 +155,7 @@ async fn wiki(c: &Ctx) -> Result<()> {
         _ => ("id", c.args.as_str()),
     };
     if title.is_empty() {
-        bail!("pakai: wiki <judul>, atau wiki en <judul>");
+        bail!("judulnya belum ditulis. Contoh: `.wiki borobudur`, atau `.wiki en rust`");
     }
     let query = [
         ("action", "query"),
@@ -223,7 +223,7 @@ async fn currency(c: &Ctx) -> Result<()> {
     let (from, to) = match codes {
         [from] => (*from, "idr"),
         [from, to] => (*from, *to),
-        _ => bail!("pakai: kurs 100 usd idr"),
+        _ => bail!("mata uangnya belum jelas. Contoh: `.kurs 100 usd idr`"),
     };
     // They go into the path of the address.
     if [from, to].iter().any(|x| x.len() != 3 || !x.chars().all(|c| c.is_ascii_alphabetic())) {
@@ -299,7 +299,8 @@ fn percent_decode(s: &str) -> String {
 
 async fn download(c: &Ctx) -> Result<()> {
     let (url, wanted) = split_first(&c.args);
-    let parsed = reqwest::Url::parse(url).context("pakai: web https://… [nama]")?;
+    let parsed = reqwest::Url::parse(url)
+        .context("link-nya belum benar. Contoh: `.web https://contoh.com/file.zip`")?;
     let name = if wanted.is_empty() { name_from(&parsed) } else { safe_file_name(wanted) };
     let dir = c.app.config.downloads_dir();
     tokio::fs::create_dir_all(&dir).await?;

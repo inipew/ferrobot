@@ -714,7 +714,7 @@ async fn deps(c: &Ctx) -> Result<()> {
             }
             c.show(describe(&done)).await
         }
-        _ => bail!("pakai: deps, deps pasang, deps auto on, atau deps auto off"),
+        _ => bail!("pilihannya `.deps`, `.deps pasang`, `.deps auto on`, atau `.deps auto off`"),
     }
 }
 

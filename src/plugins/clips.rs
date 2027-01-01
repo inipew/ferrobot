@@ -250,7 +250,9 @@ pub async fn send_video(
 
 async fn trim(c: &Ctx) -> Result<()> {
     let (a, b) = split_first(&c.args);
-    let (from, to) = seconds(a).zip(seconds(b)).context("pakai: trim 0:10 1:25")?;
+    let (from, to) = seconds(a)
+        .zip(seconds(b))
+        .context("waktu mulai dan selesainya belum jelas. Contoh: `.trim 0:10 1:25`")?;
     if to <= from {
         bail!("waktu selesai harus setelah waktu mulai");
     }
@@ -291,7 +293,9 @@ async fn compress(c: &Ctx) -> Result<()> {
         "kecil" => (480, "30"),
         "" | "sedang" => (720, "28"),
         "besar" => (10_000, "26"),
-        _ => bail!("pakai: compress kecil|sedang|besar"),
+        _ => bail!(
+            "ukuran itu tidak ada. Pilihannya `.compress kecil`, `.compress sedang`, atau `.compress besar`"
+        ),
     };
     let i = load(c).await?;
     i.need_video()?;
@@ -366,7 +370,7 @@ async fn round(c: &Ctx) -> Result<()> {
 async fn frame(c: &Ctx) -> Result<()> {
     let at = match c.args.as_str() {
         "" => 0.0,
-        s => seconds(s).context("pakai: frame 0:05")?,
+        s => seconds(s).context("waktunya tidak dikenali. Contoh: `.frame 0:05`")?,
     };
     let i = load(c).await?;
     i.need_video()?;

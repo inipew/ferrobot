@@ -180,7 +180,7 @@ async fn package(c: &Ctx) -> Result<()> {
 
 async fn eval(c: &Ctx) -> Result<()> {
     if c.args.is_empty() {
-        bail!("pakai: eval <kode>");
+        bail!("kodenya belum ditulis. Contoh: `.eval 2 + 2`");
     }
     let out = c.app.scripts.eval(c.args.clone()).await?;
     c.say(format!(
