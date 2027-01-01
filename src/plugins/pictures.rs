@@ -31,21 +31,21 @@ impl Plugin for Pictures {
                 Owner,
                 ["q", "quote"],
                 "[jumlah] [foto]",
-                "Jadikan pesan yang di-reply sticker kutipan; 3 berarti tiga pesan mulai dari situ. foto: kirim sebagai gambar PNG",
+                "Ubah pesan yang dibalas menjadi stiker kutipan. Tambahkan angka untuk beberapa pesan sekaligus, misalnya `.q 3`, atau kata foto untuk mengirimnya sebagai gambar PNG",
                 quote
             ),
             cmd!(
                 Owner,
                 ["meme"],
                 "<atas> | <bawah>",
-                "Tulis teks meme di foto atau sticker yang di-reply",
+                "Tambahkan teks meme ke foto atau stiker yang dibalas",
                 meme
             ),
             cmd!(
                 Owner,
                 ["qr"],
                 "[teks]",
-                "Buat QR dari teks, atau baca QR di gambar yang di-reply",
+                "Buat kode QR dari teks, atau baca kode QR di gambar yang dibalas",
                 qr
             ),
         ]
@@ -233,7 +233,7 @@ pub async fn picture(c: &Ctx, m: &Message) -> Result<(Vec<u8>, bool)> {
         Some(Media::Document(d)) if d.mime_type().is_some_and(|t| t.starts_with("image/")) => {
             Ok((fetch(c, &d, MAX_IMAGE).await?, false))
         }
-        _ => bail!("reply ke foto, gambar atau sticker biasa"),
+        _ => bail!("balas foto, gambar, atau stiker biasa"),
     }
 }
 
@@ -279,9 +279,9 @@ async fn qr(c: &Ctx) -> Result<()> {
         let (bytes, _) = picture(c, r).await?;
         let found = tokio::task::spawn_blocking(move || draw::read_qr(&bytes)).await??;
         if found.is_empty() {
-            bail!("tidak ada QR yang terbaca di gambar itu");
+            bail!("tidak ada kode QR yang terbaca di gambar itu");
         }
-        let mut text = Text::new().title("🔳 Isi QR");
+        let mut text = Text::new().title("🔳 Isi kode QR");
         for s in &found {
             if let Some(f) = emv(s) {
                 text = text
@@ -298,7 +298,9 @@ async fn qr(c: &Ctx) -> Result<()> {
         _ => c.args.clone(),
     };
     if text.is_empty() {
-        bail!("tulis teksnya, atau reply ke gambar QR");
+        bail!(
+            "teksnya belum ada. Tulis setelah perintahnya, atau balas gambar yang berisi kode QR"
+        );
     }
     let png = tokio::task::spawn_blocking(move || draw::png(draw::qr(&text)?)).await??;
     let up = put(c, &png, "qr.png").await.context("tidak bisa mengunggah")?;

@@ -35,28 +35,46 @@ impl Plugin for Clips {
                 Owner,
                 ["trim"],
                 "<mulai> <selesai>",
-                "Potong video atau audio, misalnya: trim 0:10 1:25",
+                "Potong video atau audio yang dibalas, misalnya `.trim 0:10 1:25`",
                 trim
             ),
             cmd!(
                 Owner,
                 ["compress"],
                 "[kecil|sedang|besar]",
-                "Perkecil video. kecil: 480p, sedang (default): 720p, besar: resolusi tetap",
+                "Perkecil ukuran file video yang dibalas. Pilihannya kecil (480p), sedang (720p, bawaan), atau besar (resolusi tetap)",
                 compress
             ),
-            cmd!(Owner, ["audio"], "", "Ambil suara dari video sebagai MP3", audio),
-            cmd!(Owner, ["voice"], "", "Jadikan audio atau video pesan suara", voice),
-            cmd!(Owner, ["gif"], "", "Jadikan video GIF tanpa suara, maksimal 30 detik", gif),
-            cmd!(Owner, ["bulat"], "", "Jadikan video pesan video bulat, maksimal 60 detik", round),
+            cmd!(Owner, ["audio"], "", "Ambil suara dari video yang dibalas sebagai MP3", audio),
+            cmd!(
+                Owner,
+                ["voice"],
+                "",
+                "Ubah audio atau video yang dibalas menjadi pesan suara",
+                voice
+            ),
+            cmd!(
+                Owner,
+                ["gif"],
+                "",
+                "Ubah video yang dibalas menjadi GIF tanpa suara, maksimal 30 detik",
+                gif
+            ),
+            cmd!(
+                Owner,
+                ["bulat"],
+                "",
+                "Ubah video yang dibalas menjadi pesan video bulat, maksimal 60 detik",
+                round
+            ),
             cmd!(
                 Owner,
                 ["frame"],
                 "[waktu]",
-                "Ambil satu gambar dari video, misalnya: frame 0:05",
+                "Ambil satu gambar dari video yang dibalas, misalnya `.frame 0:05`",
                 frame
             ),
-            cmd!(Owner, ["mediainfo"], "", "Detail teknis file media", mediainfo),
+            cmd!(Owner, ["mediainfo"], "", "Tampilkan detail teknis media yang dibalas", mediainfo),
         ]
     }
 }
@@ -186,9 +204,9 @@ async fn load(c: &Ctx) -> Result<Input> {
     may_save(&c.app, &m)?;
     let media = match m.media() {
         Some(x @ (Media::Document(_) | Media::Sticker(_))) => x,
-        _ => bail!("reply ke video atau audio"),
+        _ => bail!("balas sebuah video atau audio"),
     };
-    let (name, size) = describe(&media, m.id()).context("reply ke video atau audio")?;
+    let (name, size) = describe(&media, m.id()).context("balas sebuah video atau audio")?;
     if size.is_none_or(|s| s > MAX_INPUT) {
         bail!("file terlalu besar, maksimal {}", fmt_bytes(MAX_INPUT));
     }
@@ -199,16 +217,16 @@ async fn load(c: &Ctx) -> Result<Input> {
     let stem = Path::new(&safe_file_name(&name))
         .file_stem()
         .map_or("media".into(), |s| s.to_string_lossy().into_owned());
-    c.say("⚙️ Memproses…").await?;
+    c.progress("⚙️ Memproses…").await;
     Ok(Input { dir, path, stem, info })
 }
 
 impl Input {
     fn need_video(&self) -> Result<()> {
-        self.info.video.as_ref().map(drop).context("file itu tidak punya gambar video")
+        self.info.video.as_ref().map(drop).context("file itu tidak berisi video")
     }
     fn need_audio(&self) -> Result<()> {
-        self.info.audio.as_ref().map(drop).context("file itu tidak punya suara")
+        self.info.audio.as_ref().map(drop).context("file itu tidak berisi suara")
     }
 }
 
@@ -258,7 +276,7 @@ async fn trim(c: &Ctx) -> Result<()> {
     }
     let i = load(c).await?;
     if from >= i.info.duration {
-        bail!("media itu hanya {}", fmt_duration(Duration::from_secs_f64(i.info.duration)));
+        bail!("panjang media itu hanya {}", fmt_duration(Duration::from_secs_f64(i.info.duration)));
     }
     let length = to.min(i.info.duration) - from;
     let (start, take) = (format!("{from}"), format!("{length}"));
@@ -309,7 +327,7 @@ async fn compress(c: &Ctx) -> Result<()> {
     let (old, new) =
         (tokio::fs::metadata(&i.path).await?.len(), tokio::fs::metadata(&out).await?.len());
     if new >= old {
-        bail!("video itu sudah padat: hasilnya {} dari {}", fmt_bytes(new), fmt_bytes(old));
+        bail!("video itu sudah cukup kecil. Hasilnya {} dari {}", fmt_bytes(new), fmt_bytes(old));
     }
     send_video(c, &i.dir.0, &out, &i.stem, false, "").await
 }
@@ -375,7 +393,7 @@ async fn frame(c: &Ctx) -> Result<()> {
     let i = load(c).await?;
     i.need_video()?;
     if at > i.info.duration {
-        bail!("video itu hanya {}", fmt_duration(Duration::from_secs_f64(i.info.duration)));
+        bail!("panjang video itu hanya {}", fmt_duration(Duration::from_secs_f64(i.info.duration)));
     }
     let out = i.dir.0.join("out.png");
     let start = format!("{at}");

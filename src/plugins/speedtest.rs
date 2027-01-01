@@ -42,7 +42,7 @@ impl Plugin for SpeedTest {
             ["speedtest", "speed"],
             "[ringan]",
             "Ukur kecepatan internet mesin bot lewat server Cloudflare, paling banyak 200 MB. \
-             ringan: paling banyak 20 MB",
+             Dengan ringan, paling banyak 20 MB",
             speedtest
         )]
     }
@@ -196,7 +196,7 @@ async fn speedtest(c: &Ctx) -> Result<()> {
         _ => bail!("pilihannya `.speedtest`, atau `.speedtest ringan` untuk kuota terbatas"),
     };
     let Ok(_turn) = BUSY.try_lock() else { bail!("speedtest lain sedang berjalan") };
-    c.say("⚡ Mengukur ping…").await?;
+    c.progress("⚡ Mengukur ping…").await;
     let (ms, jitter, place) = ping(&c.app).await?;
     let ping = format!("{ms:.0} ms, jitter {jitter:.0} ms");
     c.say(format!("⚡ Ping {ping}\n⬇️ Mengukur unduhan…")).await?;

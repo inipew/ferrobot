@@ -11,7 +11,7 @@ use crate::ctx::{Ctx, peer_name, reply_id_of, split_first};
 use crate::dispatch::{ALIAS, SUDO};
 use crate::plugin::{Access, ActionFn, Answer, Command, Plugin, Press};
 use crate::tasks::Task;
-use crate::ui::{Button, CLOSE, Keyboard, Text, View, b, code, raw};
+use crate::ui::{Button, CLOSE, Keyboard, Text, View, b, code, prose, raw};
 use crate::util::{esc, fmt_bytes, fmt_duration};
 use crate::{action, cmd};
 
@@ -26,27 +26,33 @@ impl Plugin for Core {
             cmd!(
                 Sudo,
                 ["help"],
-                "[command|plugin|kelompok]",
-                "Daftar command, isi satu plugin, atau detail satu command",
+                "[perintah|plugin|kelompok]",
+                "Tampilkan menu perintah, isi satu plugin, atau detail satu perintah",
                 help
             ),
-            cmd!(Sudo, ["ping"], "", "Ukur latensi MTProto", ping),
-            cmd!(Sudo, ["alive"], "", "Status userbot dan mesin", alive),
-            cmd!(Owner, ["sudo"], "[add|del]", "Kelola user yang boleh memakai command", sudo),
+            cmd!(Sudo, ["ping"], "", "Ukur kecepatan respons Telegram", ping),
+            cmd!(Sudo, ["alive"], "", "Tampilkan status userbot dan mesinnya", alive),
+            cmd!(
+                Owner,
+                ["sudo"],
+                "[add|del]",
+                "Atur siapa saja yang boleh memakai sebagian perintahmu",
+                sudo
+            ),
             cmd!(
                 Owner,
                 ["alias"],
-                "[nama] [command]",
-                "Buat singkatan, misalnya: alias b ban 1d",
+                "[nama] [perintah]",
+                "Buat singkatan perintah, misalnya `.alias b ban 1d`",
                 alias
             ),
-            cmd!(Owner, ["unalias"], "<nama>", "Hapus singkatan", unalias),
-            cmd!(Owner, ["tasks"], "", "Command yang sedang berjalan", tasks),
+            cmd!(Owner, ["unalias"], "<nama>", "Hapus singkatan perintah", unalias),
+            cmd!(Owner, ["tasks"], "", "Tampilkan perintah yang sedang berjalan", tasks),
             cmd!(
                 Owner,
                 ["cancel"],
                 "[nomor|semua]",
-                "Batalkan command: reply ke pesannya, atau pakai nomor dari tasks",
+                "Batalkan perintah yang sedang berjalan. Balas pesannya, atau pakai nomor dari `.tasks`",
                 cancel
             ),
             cmd!(Owner, ["logs"], "", "Kirim log program ke chat log", logs),
@@ -54,7 +60,7 @@ impl Plugin for Core {
                 Owner,
                 ["logchat"],
                 "[sini|saved|baru]",
-                "Pilih chat untuk ringkasan, backup dan salinan media",
+                "Pilih chat tujuan untuk ringkasan, backup, dan salinan media",
                 logchat
             ),
             cmd!(Owner, ["restart"], "", "Mulai ulang userbot", restart),
@@ -148,7 +154,7 @@ pub fn menu(app: &App) -> View {
         .field("Script", scripts.len().to_string());
     let mut buttons: Vec<_> = GROUPS.iter().map(|(name, _)| group_button(name)).collect();
     if !scripts.is_empty() {
-        buttons.push(Button::call("• Script kamu •", "help", OWN_SCRIPTS));
+        buttons.push(Button::call("• Skrip kamu •", "help", OWN_SCRIPTS));
     }
     let keys = Keyboard::new().grid(2, buttons).row([Button::call("• Tutup •", CLOSE, "")]);
 
@@ -159,7 +165,7 @@ pub fn menu(app: &App) -> View {
     }
     if !scripts.is_empty() {
         let names: Vec<_> = scripts.iter().map(|(n, _)| code(n).to_string()).collect();
-        full = full.section("Script kamu").line(raw(names.join(" ")));
+        full = full.section("Skrip kamu").line(raw(names.join(" ")));
     }
     View::new(text).keys(keys).without_buttons(full.blank().line(details(app)))
 }
@@ -186,13 +192,14 @@ fn group_page(app: &App, name: &str) -> Option<View> {
 }
 
 /// Menu entry for the user's own scripts.
-const OWN_SCRIPTS: &str = "script kamu";
+const OWN_SCRIPTS: &str = "skrip kamu";
 
 /// The commands of one plugin.
 fn plugin_page(app: &App, name: &str, page: usize) -> Option<View> {
     let p = app.config.prefix;
     let mut text = Text::new().title(name);
-    let entry = |t: Text, line: String, help: &str| t.blank().line(code(line.trim())).line(help);
+    let entry =
+        |t: Text, line: String, help: &str| t.blank().line(code(line.trim())).line(prose(help, p));
     if name == OWN_SCRIPTS {
         for (n, help) in app.scripts.list() {
             text = entry(text, format!("{p}{n}"), &help);
@@ -235,22 +242,22 @@ async fn help(c: &Ctx) -> Result<()> {
     }
     let Some(cmd) = c.app.registry.find(&wanted) else {
         if let Some((n, h)) = c.app.scripts.list().into_iter().find(|(n, _)| *n == wanted) {
-            return c.show(Text::new().line(code(format!("{p}{n}"))).line(h)).await;
+            return c.show(Text::new().line(code(format!("{p}{n}"))).line(prose(&h, p))).await;
         }
         if let Some(view) = group_page(&c.app, &wanted) {
             return c.show(view).await;
         }
         match c.app.registry.similar(&wanted) {
-            Some(s) => bail!("tidak ada command {wanted}. Maksudmu {s}?"),
-            None => bail!("tidak ada command {wanted}"),
+            Some(s) => bail!("tidak ada perintah {wanted}. Maksudmu `.{s}`?"),
+            None => bail!("tidak ada perintah {wanted}"),
         }
     };
     let others = cmd.names[1..].join(", ");
     let text = Text::new()
         .line(code(format!("{p}{} {}", cmd.names[0], cmd.usage).trim()))
-        .line(cmd.help)
+        .line(prose(cmd.help, p))
         .field_opt("Alias", (!others.is_empty()).then_some(others))
-        .when(cmd.access == Access::Sudo, |t| t.hint("Bisa dipakai sudo user"));
+        .when(cmd.access == Access::Sudo, |t| t.hint("Juga bisa dipakai pengguna sudo."));
     c.show(text).await
 }
 
@@ -333,7 +340,7 @@ async fn logchat(c: &Ctx) -> Result<()> {
     match c.args.as_str() {
         "" => {}
         "sini" if id.kind() == PeerKind::User && id != c.app.me.id => {
-            bail!("log berisi data pribadimu, jadi tidak bisa ke PM orang lain")
+            bail!("log berisi data pribadimu, jadi tidak bisa dikirim ke PM orang lain")
         }
         "sini" => set(c.chat().await?)?,
         "saved" => set(c.app.me.peer)?,
@@ -351,7 +358,7 @@ async fn logchat(c: &Ctx) -> Result<()> {
         }
     };
     let text = Text::new().title("📒 Chat log").field("Tujuan", now).when(c.args == "sini", |t| {
-        t.hint("Semua anggota chat ini bisa melihat ringkasan AFK, backup dan notes bermedia.")
+        t.hint("Semua anggota chat ini bisa melihat ringkasan AFK, backup, dan notes bermedia.")
     });
     c.show(text).await
 }
@@ -371,19 +378,19 @@ async fn sudo(c: &Ctx) -> Result<()> {
         "add" | "del" => {
             // Reply only: a permission this broad should not hinge on a typed name.
             if c.reply().await?.is_none() {
-                bail!("reply ke pesan orangnya");
+                bail!("balas pesan orangnya");
             }
             let t = c.other_target().await?;
             let key = t.peer.id.to_string();
             if action == "add" {
                 c.app.store.set(SUDO, &key, &t.name)?;
-                c.say(format!("✅ {} sekarang sudo user", t.link())).await
+                c.say(format!("✅ {} sekarang menjadi pengguna sudo", t.link())).await
             } else {
                 c.app.store.remove(SUDO, &key)?;
-                c.say(format!("✅ {} bukan lagi sudo user", t.link())).await
+                c.say(format!("✅ {} bukan lagi pengguna sudo", t.link())).await
             }
         }
-        _ => bail!("pilihannya `.sudo add` atau `.sudo del`, sambil reply ke orangnya"),
+        _ => bail!("pilihannya `.sudo add` atau `.sudo del`, sambil membalas pesan orangnya"),
     }
 }
 
@@ -403,13 +410,13 @@ async fn alias(c: &Ctx) -> Result<()> {
     let target = target.trim_start_matches(p);
     let command = split_first(target).0.to_lowercase();
     if !crate::script::valid_name(&name) {
-        bail!("nama alias harus huruf kecil, angka atau _");
+        bail!("nama alias hanya boleh berisi huruf kecil, angka, dan _");
     }
     if c.app.is_reserved(&name) || c.app.scripts.has(&name) {
-        bail!("{name} sudah nama command");
+        bail!("{name} sudah dipakai sebagai nama perintah");
     }
     if !c.app.is_reserved(&command) && !c.app.scripts.has(&command) {
-        bail!("tidak ada command {command}");
+        bail!("tidak ada perintah {command}");
     }
     c.app.store.set(ALIAS, &name, &target)?;
     c.say(format!("✅ <code>{p}{name}</code> → <code>{p}{}</code>", esc(target))).await
@@ -430,7 +437,7 @@ fn is_self(c: &Ctx, t: &Task) -> bool {
 
 fn task_list(list: Vec<Task>) -> View {
     if list.is_empty() {
-        return Text::new().line("Tidak ada yang sedang berjalan").into();
+        return Text::new().line("Tidak ada perintah yang sedang berjalan").into();
     }
     let mut text = Text::new().title("Sedang berjalan");
     for t in &list {
@@ -467,7 +474,7 @@ async fn cancel(c: &Ctx) -> Result<()> {
     let stopped = match c.args.as_str() {
         "semua" => c.app.tasks.cancel(|t| !is_self(c, t)),
         "" => {
-            let id = replied.context("reply ke command-nya, atau tulis nomor dari tasks")?;
+            let id = replied.context("balas perintahnya, atau tulis nomor dari `.tasks`")?;
             c.app.tasks.cancel(|t| t.chat == c.msg.peer_id() && t.message == id)
         }
         n => {
@@ -487,12 +494,12 @@ async fn logs(c: &Ctx) -> Result<()> {
         return c.say("Belum ada log").await;
     }
     c.app.log_file("ferrobot.log", text.as_bytes()).await?;
-    c.say("📜 Log dikirim ke chat log").await
+    c.say("📜 Log sudah dikirim ke chat log").await
 }
 
 async fn restart(c: &Ctx) -> Result<()> {
     if cfg!(not(unix)) {
-        bail!("restart hanya didukung di Linux/Android");
+        bail!("restart hanya didukung di Linux dan Android");
     }
     c.say("♻️ Memulai ulang…").await?;
     c.app.store.set("core", "restarted_from", &(c.chat().await?, c.msg.id()))?;

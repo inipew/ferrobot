@@ -313,7 +313,7 @@ pub fn quote(items: &[Quote]) -> Result<RgbaImage> {
     let height: f32 = laid.iter().map(|l| l.height.max(AVATAR * 0.8) + gap).sum::<f32>() - gap;
     let height = height.max(AVATAR);
     if height > 12_000.0 {
-        bail!("terlalu panjang untuk satu gambar");
+        bail!("isinya terlalu panjang untuk satu gambar");
     }
     let mut img = RgbaImage::new(width.ceil() as u32, height.ceil() as u32);
 

@@ -35,17 +35,23 @@ impl Plugin for Files {
                 Owner,
                 ["dl"],
                 "[link] [nama]",
-                "Unduh media yang di-reply, atau dari link pesan t.me, ke folder downloads",
+                "Unduh media yang dibalas ke folder downloads. Bisa juga dari link pesan t.me",
                 dl
             ),
             cmd!(
                 Owner,
                 ["ul"],
                 "[foto] <path>",
-                "Unggah file dari mesin ini; dengan foto, dikirim sebagai gambar",
+                "Kirim file dari mesin bot ke chat ini. Tambahkan kata foto supaya dikirim sebagai gambar",
                 ul
             ),
-            cmd!(Owner, ["ls"], "[path]", "Isi sebuah folder (default: downloads)", ls),
+            cmd!(
+                Owner,
+                ["ls"],
+                "[path]",
+                "Tampilkan isi sebuah folder. Bawaannya folder downloads",
+                ls
+            ),
         ]
     }
 }
@@ -158,7 +164,7 @@ fn protected(m: &Message) -> bool {
 /// Refuses content that its owner does not want to be saved.
 pub fn may_save(app: &App, m: &Message) -> Result<()> {
     if protected(m) && !app.is_mine(m) {
-        bail!("pemilik chat itu melarang menyimpan konten");
+        bail!("pemilik chat itu melarang isinya disimpan");
     }
     Ok(())
 }
@@ -303,7 +309,7 @@ async fn ul(c: &Ctx) -> Result<()> {
         _ => (false, c.args.as_str()),
     };
     if arg.is_empty() {
-        bail!("file mana? Contoh: `.ul downloads/foto.jpg`");
+        bail!("filenya belum disebut. Contoh: `.ul downloads/foto.jpg`");
     }
     let path = Path::new(arg);
     let meta = tokio::fs::metadata(path).await.with_context(|| arg.to_string())?;
@@ -311,7 +317,7 @@ async fn ul(c: &Ctx) -> Result<()> {
         bail!("itu bukan file");
     }
     if is_secret(&c.app, &tokio::fs::canonicalize(path).await?) {
-        bail!("file itu tidak boleh dikirim: isinya akses penuh ke akunmu");
+        bail!("file itu tidak boleh dikirim, karena bisa dipakai untuk masuk ke akunmu");
     }
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let up = upload(c, path, &name).await?;

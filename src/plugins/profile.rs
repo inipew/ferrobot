@@ -123,14 +123,14 @@ impl Plugin for Profile {
                 Owner,
                 ["autoname"],
                 "[teks|off]",
-                "Nama belakang otomatis, diperbarui tiap 10 menit. Isian: {jam} {tanggal} {hari}; beberapa variasi dipisah %%%",
+                "Ubah nama belakangmu secara otomatis tiap 10 menit. Isian yang tersedia: {jam} {tanggal} {hari}. Beberapa variasi dipisah dengan %%%",
                 autoname
             ),
             cmd!(
                 Owner,
                 ["autobio"],
                 "[teks|off]",
-                "Bio otomatis, isian sama seperti autoname",
+                "Ubah bio secara otomatis. Isiannya sama seperti `.autoname`",
                 autobio
             ),
         ]

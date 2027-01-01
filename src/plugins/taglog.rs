@@ -30,7 +30,7 @@ impl Plugin for TagLog {
             Owner,
             ["taglog"],
             "[on|off|sini]",
-            "Catat mention dan reply ke kamu dari semua grup di chat log. sini: kecualikan grup ini, atau batalkan",
+            "Catat mention dan balasan untukmu dari semua grup ke chat log. Tambahkan kata sini untuk mengecualikan grup ini, atau membatalkannya",
             taglog
         )]
     }
@@ -96,7 +96,7 @@ fn card(app: &App, m: &Message, user: Option<&User>, mine: Option<&Message>) -> 
     };
     let chat = m.peer().map(peer_name).unwrap_or_else(|| "grup".into());
     let mut text = Text::new()
-        .title(if mine.is_some() { "↩️ Pesanmu dibalas" } else { "🔔 Kamu di-mention" })
+        .title(if mine.is_some() { "↩️ Pesanmu dibalas" } else { "🔔 Ada yang menyebutmu" })
         .field("Dari", raw(who))
         .field_opt("ID", user.map(|u| code(u.id().to_string())))
         .field("Grup", b(chat))
@@ -163,7 +163,9 @@ async fn taglog(c: &Ctx) -> Result<()> {
         "" => {}
         "on" => store.set(NS, "on", &true)?,
         "off" => store.set(NS, "on", &false)?,
-        "sini" if c.msg.peer_id().kind() == PeerKind::User => bail!("pakai di dalam grup"),
+        "sini" if c.msg.peer_id().kind() == PeerKind::User => {
+            bail!("pakai perintah ini di dalam grup")
+        }
         "sini" => {
             if !store.remove(QUIET, &key)? {
                 store.set(QUIET, &key, &true)?;

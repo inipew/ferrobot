@@ -36,8 +36,8 @@ impl Plugin for Whispers {
         vec![cmd!(
             Owner,
             ["wspr", "bisik"],
-            "<user> <pesan>",
-            "Pesan yang hanya bisa dibuka orang itu. Command ini sempat terlihat sebelum terhapus; supaya tidak, ketik @bot_asisten w @user pesan",
+            "<orang> <pesan>",
+            "Kirim pesan rahasia yang hanya bisa dibuka orang itu. Perintahnya sempat terlihat sebelum terhapus. Supaya tidak terlihat sama sekali, ketik @bot_asisten w @user pesan",
             wspr
         )]
     }
@@ -70,7 +70,7 @@ fn save(app: &App, w: Whisper, name: &str) -> Result<View> {
 
 fn check(text: &str) -> Result<()> {
     if text.is_empty() {
-        bail!("tulis pesannya setelah nama orangnya");
+        bail!("pesannya belum ditulis. Tulis setelah nama orangnya");
     }
     if utf16_len(text) > MAX {
         bail!("bisikan maksimal {MAX} karakter");
@@ -93,7 +93,7 @@ pub fn from_inline(app: &App, query: &str) -> Option<Result<View>> {
 
 async fn wspr(c: &Ctx) -> Result<()> {
     let Some(bot) = c.app.assistant.get() else {
-        bail!("bisikan butuh bot asisten, lihat bot_token di config.toml");
+        bail!("bisikan perlu bot asisten. Isi bot_token di config.toml, caranya ada di README");
     };
     // Gone from the chat as soon as possible. Only a reply has to be looked up before that.
     let replying = reply_id_of(&c.msg).is_some();

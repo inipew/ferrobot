@@ -47,11 +47,11 @@ impl Plugin for Schedule {
                 Owner,
                 ["schedule", "jadwal"],
                 "<waktu> <teks>",
-                "Kirim pesan ke chat ini nanti; isinya bisa dari reply. Contoh waktu: 2h, 18:30, besok 08:00, tiap hari 07:00, tiap senin 9:00",
+                "Jadwalkan pesan untuk chat ini. Isinya bisa diambil dari pesan yang dibalas. Contoh waktu: 2h, 18:30, besok 08:00, tiap hari 07:00, atau tiap senin 9:00",
                 schedule
             ),
-            cmd!(Owner, ["schedules"], "", "Daftar pesan berulang", schedules),
-            cmd!(Owner, ["unschedule"], "<nomor>", "Hentikan pesan berulang", unschedule),
+            cmd!(Owner, ["schedules"], "", "Tampilkan daftar pesan berulang", schedules),
+            cmd!(Owner, ["unschedule"], "<nomor>", "Hentikan sebuah pesan berulang", unschedule),
         ]
     }
 
@@ -145,7 +145,7 @@ async fn schedule(c: &Ctx) -> Result<()> {
 fn list(app: &App) -> View {
     let all = app.store.numbered::<Planned>(NS);
     if all.is_empty() {
-        return Text::new().line("Tidak ada pesan berulang").into();
+        return Text::new().line("Belum ada pesan berulang").into();
     }
     let mut text = Text::new().title("📅 Pesan berulang");
     for (id, p) in &all {

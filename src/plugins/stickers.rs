@@ -33,26 +33,32 @@ impl Plugin for Stickers {
                 Owner,
                 ["kang"],
                 "[emoji]",
-                "Masukkan sticker, foto, GIF atau video yang di-reply ke pack kamu",
+                "Masukkan stiker, foto, GIF, atau video yang dibalas ke pack milikmu",
                 kang
             ),
             cmd!(
                 Owner,
                 ["kangpack"],
                 "[judul]",
-                "Salin seluruh pack dari sticker yang di-reply menjadi pack milikmu",
+                "Salin seluruh pack dari stiker yang dibalas menjadi pack milikmu",
                 kang_pack
             ),
-            cmd!(Owner, ["unkang"], "", "Keluarkan sticker yang di-reply dari pack kamu", unkang),
+            cmd!(Owner, ["unkang"], "", "Keluarkan stiker yang dibalas dari pack milikmu", unkang),
             cmd!(
                 Owner,
                 ["pack"],
                 "[judul <teks> | baru]",
-                "Daftar pack kamu, ganti judul, atau mulai pack baru",
+                "Tampilkan daftar pack milikmu, ganti judulnya, atau mulai pack baru",
                 pack
             ),
-            cmd!(Owner, ["setemoji"], "<emoji>", "Ganti emoji sticker di pack kamu", set_emoji),
-            cmd!(Owner, ["getsticker"], "", "Ubah sticker yang di-reply menjadi file", getsticker),
+            cmd!(
+                Owner,
+                ["setemoji"],
+                "<emoji>",
+                "Ganti emoji stiker yang dibalas di pack milikmu",
+                set_emoji
+            ),
+            cmd!(Owner, ["getsticker"], "", "Ubah stiker yang dibalas menjadi file", getsticker),
         ]
     }
 }
@@ -153,7 +159,7 @@ async fn upload(c: &Ctx, s: Sticker, mime: &str, emoji: &str) -> Result<tl::enum
     match done {
         Some(Media::Sticker(s)) => Ok(s.document.to_raw_input_document()),
         Some(Media::Document(d)) => Ok(d.to_raw_input_document()),
-        _ => bail!("Telegram tidak menerima file sticker"),
+        _ => bail!("Telegram tidak menerima file stiker"),
     }
 }
 
@@ -234,9 +240,9 @@ fn doc_size(d: &Document) -> (u32, u32) {
 
 async fn kang(c: &Ctx) -> Result<()> {
     let r = c.need_reply().await?;
-    let media = r.media().context("reply ke sticker, foto, GIF atau video")?;
+    let media = r.media().context("balas stiker, foto, GIF, atau video")?;
     let chosen = emoji_in(&c.args);
-    c.say("🎨 Mengambil…").await?;
+    c.progress("🎨 Mengambil…").await;
     let _turn = TURN.lock().await;
 
     let (name, created) = match &media {
@@ -283,7 +289,7 @@ async fn kang(c: &Ctx) -> Result<()> {
             } else if mime.starts_with("image/") {
                 (convert_image(fetch(c, other, MAX_IMAGE).await?).await?, "image/webp")
             } else {
-                bail!("itu tidak bisa dijadikan sticker. Reply ke sticker, foto, GIF atau video");
+                bail!("itu tidak bisa dijadikan stiker. Balas stiker, foto, GIF, atau video");
             };
             let up = upload(c, sticker, mime, emoji).await?;
             add_to_pack(&c.app, up, emoji).await?
@@ -301,9 +307,9 @@ async fn kang_pack(c: &Ctx) -> Result<()> {
     let s = replied_sticker(c).await?;
     let source = s.raw_attrs.stickerset.clone();
     if source == tl::enums::InputStickerSet::Empty {
-        bail!("sticker itu tidak berasal dari pack");
+        bail!("stiker itu tidak berasal dari pack");
     }
-    c.say("🎨 Membaca pack…").await?;
+    c.progress("🎨 Membaca pack…").await;
     let request = tl::functions::messages::GetStickerSet { stickerset: source, hash: 0 };
     let tl::enums::messages::StickerSet::Set(pack) = c.app.client.invoke(&request).await? else {
         bail!("pack itu tidak bisa dibaca");
@@ -380,7 +386,7 @@ async fn kang_pack(c: &Ctx) -> Result<()> {
         match c.app.client.invoke(&request).await {
             Ok(_) => done += 1,
             Err(e) => {
-                tracing::warn!("sticker dilewati: {e}");
+                tracing::warn!("stiker dilewati: {e}");
                 failed += 1;
             }
         }
@@ -390,10 +396,10 @@ async fn kang_pack(c: &Ctx) -> Result<()> {
         }
     }
     let mut out = format!(
-        "✅ {done} sticker disalin: <a href=\"https://t.me/addstickers/{name}\">lihat pack</a>"
+        "✅ {done} stiker disalin: <a href=\"https://t.me/addstickers/{name}\">lihat pack</a>"
     );
     if failed > 0 {
-        out += &format!("\n⚠️ {failed} sticker dilewati");
+        out += &format!("\n⚠️ {failed} stiker dilewati");
     }
     c.say(out).await
 }
@@ -401,7 +407,7 @@ async fn kang_pack(c: &Ctx) -> Result<()> {
 async fn replied_sticker(c: &Ctx) -> Result<grammers_client::media::Sticker> {
     match c.need_reply().await?.media() {
         Some(Media::Sticker(s)) => Ok(s),
-        _ => bail!("reply ke sebuah sticker"),
+        _ => bail!("balas sebuah stiker"),
     }
 }
 
@@ -414,7 +420,7 @@ async fn unkang(c: &Ctx) -> Result<()> {
             sticker: s.document.to_raw_input_document(),
         })
         .await?;
-    c.say("🗑 Sticker dikeluarkan dari pack").await
+    c.say("🗑 Stiker dikeluarkan dari pack").await
 }
 
 async fn set_emoji(c: &Ctx) -> Result<()> {
@@ -429,7 +435,7 @@ async fn set_emoji(c: &Ctx) -> Result<()> {
             keywords: None,
         })
         .await?;
-    c.say(format!("✅ Emoji sticker menjadi {emoji}")).await
+    c.say(format!("✅ Emoji stiker diganti menjadi {emoji}")).await
 }
 
 async fn pack(c: &Ctx) -> Result<()> {
@@ -469,10 +475,7 @@ async fn pack(c: &Ctx) -> Result<()> {
         .field("Sedang diisi", cur.full_title(&c.app.me.name))
         .items(packs)
         .when(cur.packs.is_empty(), |t| {
-            t.hint(format!(
-                "Belum ada isinya. Reply ke sticker atau foto: {}kang",
-                c.app.config.prefix
-            ))
+            t.hint(format!("Belum ada isinya. Balas stiker atau foto: {}kang", c.app.config.prefix))
         });
     c.show(text).await
 }

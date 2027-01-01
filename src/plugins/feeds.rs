@@ -117,7 +117,7 @@ async fn round(app: &App) -> Result<()> {
         }
         if let (Err(e), COMPLAIN) = (done, f.failures) {
             app.log(&format!(
-                "📰 Feed {id} ({}) gagal terus: {}",
+                "📰 Feed {id} ({}) terus gagal dibuka: {}",
                 esc(&f.title),
                 esc(&format!("{e:#}"))
             ))
@@ -138,11 +138,11 @@ impl Plugin for Feeds {
                 Owner,
                 ["rss"],
                 "<url>",
-                "Kirim artikel baru dari feed RSS/Atom ke chat ini, dicek tiap 15 menit",
+                "Kirim artikel baru dari feed RSS atau Atom ke chat ini. Diperiksa tiap 15 menit",
                 add
             ),
-            cmd!(Owner, ["feeds"], "", "Daftar feed", list),
-            cmd!(Owner, ["unrss"], "<nomor>", "Hentikan feed", remove),
+            cmd!(Owner, ["feeds"], "", "Tampilkan daftar feed", list),
+            cmd!(Owner, ["unrss"], "<nomor>", "Hentikan sebuah feed", remove),
         ]
     }
 
@@ -161,7 +161,7 @@ async fn add(c: &Ctx) -> Result<()> {
     if url.is_empty() {
         bail!("link feed-nya belum ditulis. Contoh: `.rss https://contoh.com/feed`");
     }
-    c.say("📰 Membaca feed…").await?;
+    c.progress("📰 Membaca feed…").await;
     let (title, entries) = parse(&c.app.web.bytes(url).await?)?;
     let latest = entries.last().map(|e| e.title.clone());
     // What is there now is old news.

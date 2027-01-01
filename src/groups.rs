@@ -182,7 +182,7 @@ impl Punish {
             ("mute", d) => match parse_duration(d).map(|d| d.as_secs()) {
                 // Outside of this range Telegram makes it permanent.
                 Some(n) if (30..=366 * 86400).contains(&n) => Self::Mute(Some(n)),
-                _ => bail!("durasi mute antara 30s dan 366d"),
+                _ => bail!("durasi mute harus antara 30s dan 366d"),
             },
             _ => bail!("aksi: hapus, warn, mute, mute 1h, kick, ban"),
         })

@@ -25,14 +25,14 @@ impl Plugin for Ai {
                 Owner,
                 ["ai", "tanya"],
                 "<pertanyaan>",
-                "Tanya model AI; pesan yang di-reply ikut dikirim sebagai bahan. Butuh bagian [ai] di config.toml",
+                "Tanya model AI. Pesan yang dibalas ikut dikirim sebagai bahan. Perlu bagian [ai] di config.toml",
                 ask
             ),
             cmd!(
                 Owner,
                 ["rich"],
                 "<markdown>",
-                "Kirim pesan dengan judul, tabel, daftar centang, dan kutipan. Ditulis dalam Markdown, atau reply ke teksnya",
+                "Kirim pesan dengan judul, tabel, daftar centang, atau kutipan. Tulis dalam Markdown, atau balas pesan yang berisi teksnya",
                 write
             ),
         ]
@@ -45,7 +45,9 @@ async fn ask(c: &Ctx) -> Result<()> {
     };
     let quoted = c.reply().await?.map(|r| r.text().to_string()).filter(|t| !t.is_empty());
     let question = match (&quoted, c.args.as_str()) {
-        (None, "") => bail!("tulis pertanyaannya, atau reply ke sebuah pesan"),
+        (None, "") => {
+            bail!("pertanyaannya belum ditulis. Tulis setelah perintahnya, atau balas sebuah pesan")
+        }
         (Some(q), "") => q.clone(),
         (None, a) => a.to_string(),
         (Some(q), a) => format!("Teks yang dikutip:\n\"\"\"\n{q}\n\"\"\"\n\n{a}"),
@@ -55,7 +57,7 @@ async fn ask(c: &Ctx) -> Result<()> {
         true => String::new(),
         false => format!("<b>❓ {}</b>\n\n", esc(&shown)),
     };
-    c.say(format!("{head}🤖 …")).await?;
+    c.progress(format!("{head}🤖 …")).await;
     let request = json!({
         "model": ai.model,
         "messages": [
@@ -85,7 +87,9 @@ async fn write(c: &Ctx) -> Result<()> {
     };
     let text = to_markdown(&text, &entities);
     if text.trim().is_empty() {
-        bail!("tulis isinya dalam Markdown, atau reply ke teksnya. Contoh: `.rich # Judul`");
+        bail!(
+            "isinya belum ditulis. Pakai Markdown, atau balas pesan yang berisi teksnya. Contoh: `.rich # Judul`"
+        );
     }
     c.show_rich(Rich::markdown(&text)).await
 }

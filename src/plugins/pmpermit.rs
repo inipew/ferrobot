@@ -216,27 +216,27 @@ impl Plugin for PmPermit {
                 Owner,
                 ["pmpermit"],
                 "[on|off] [limit 5] [kontak|riwayat|blokir on|off]",
-                "Saring PM dari orang tak dikenal. Tanpa argumen: pengaturan, dan di PM juga status orang itu",
+                "Saring PM dari orang yang tidak dikenal. Tanpa tambahan apa pun, pengaturannya ditampilkan, dan di PM juga status orang itu",
                 settings
             ),
             cmd!(
                 Owner,
                 ["setpm"],
                 "<teks> | reset",
-                "Ganti teks peringatan (atau reply ke pesan). Bisa memakai {name} {count} {limit}",
+                "Ganti teks peringatan. Bisa juga diambil dari pesan yang dibalas. Isian yang tersedia: {name} {count} {limit}",
                 set_text
             ),
-            cmd!(Owner, ["approve", "a"], "[user]", "Izinkan PM dari orang ini", approve),
+            cmd!(Owner, ["approve", "a"], "[orang]", "Izinkan orang ini mengirim PM", approve),
             cmd!(
                 Owner,
                 ["disapprove", "da"],
-                "[user]",
-                "Saring orang ini, walaupun kontak atau pernah chat",
+                "[orang]",
+                "Saring orang ini, walaupun dia ada di kontak atau pernah chat",
                 disapprove
             ),
-            cmd!(Owner, ["approved"], "", "Daftar orang yang diizinkan", approved),
-            cmd!(Owner, ["block"], "[user]", "Blokir", block),
-            cmd!(Owner, ["unblock"], "[user]", "Buka blokir", unblock),
+            cmd!(Owner, ["approved"], "", "Tampilkan daftar orang yang diizinkan", approved),
+            cmd!(Owner, ["block"], "[orang]", "Blokir seseorang", block),
+            cmd!(Owner, ["unblock"], "[orang]", "Buka blokir seseorang", unblock),
         ]
     }
 
@@ -310,7 +310,7 @@ async fn settings(c: &Ctx) -> Result<()> {
             let n: u32 = v.parse().ok().filter(|n| (1..=50).contains(n)).context("limit 1-50")?;
             store.set(SETTINGS, "limit", &n)?;
         }
-        _ => bail!("lihat: help pmpermit"),
+        _ => bail!("pengaturan itu tidak ada. Lihat `.help pmpermit`"),
     }
     let mut status = None;
     let id = c.msg.peer_id();
@@ -402,14 +402,14 @@ async fn approve(c: &Ctx) -> Result<()> {
     let t = who(c).await?;
     decide(&c.app, t.peer.id, true, &t.name, "di-approve")?;
     clear_warning(&c.app, t.peer).await?;
-    c.say(format!("✅ {} boleh PM", t.link())).await
+    c.say(format!("✅ {} boleh mengirim PM", t.link())).await
 }
 
 async fn disapprove(c: &Ctx) -> Result<()> {
     let t = who(c).await?;
     decide(&c.app, t.peer.id, false, &t.name, "ditolak")?;
     clear_warning(&c.app, t.peer).await?;
-    c.say(format!("☑️ {} sekarang disaring", t.link())).await
+    c.say(format!("☑️ PM dari {} sekarang disaring", t.link())).await
 }
 
 async fn approved(c: &Ctx) -> Result<()> {

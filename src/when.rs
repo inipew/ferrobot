@@ -23,7 +23,7 @@ const DAYS: [(&str, Weekday); 7] = [
 
 const MAX_SPAN: Duration = Duration::from_secs(20 * 366 * 86400);
 
-pub const HELP: &str = "waktu: 10m, 1h30m, 18:30, besok 08:00, senin 9:00, 25-12 07:00, tiap hari 07:00, tiap senin 9:00, tiap 2h";
+pub const HELP: &str = "waktunya tidak dikenali. Contoh waktu: 10m, 1h30m, 18:30, besok 08:00, senin 9:00, 25-12 07:00, tiap hari 07:00, tiap senin 9:00, atau tiap 2h";
 
 /// How something repeats. Times of day are in minutes since midnight.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -167,7 +167,7 @@ pub fn parse<'a>(s: &'a str, now: &Zoned) -> Result<(When, &'a str)> {
 
     let once = |z: Zoned| When { at: z.timestamp().as_second(), every: None };
     if let Some(d) = span(&word) {
-        let at = secs.checked_add(d.as_secs() as i64).context("terlalu jauh")?;
+        let at = secs.checked_add(d.as_secs() as i64).context("waktu itu terlalu jauh")?;
         return Ok((When { at, every: None }, rest));
     }
     if let Some(t) = clock(&word) {

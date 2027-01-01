@@ -376,11 +376,12 @@ fn run(ctx) {
 
 - `ctx`: `args`, `reply`, `reply_name`, `chat`, `chat_id`, `me`
 - Data dan teks: `store_get(k)`, `store_set(k, v)`, `rand(a, b)`, `now()`, `date("%d-%m-%Y")`, `esc(s)`,
-  `s.split_first()`, `b64(s)`, `unb64(s)`, `hex(s)`, `unhex(s)`
+  `s.split_first()`, `number(s)` (`()` kalau bukan angka), `b64(s)`, `unb64(s)`, `hex(s)`, `unhex(s)`
 - Selama berjalan: `edit("50%")` mengubah pesannya, `sleep(ms)` menunggu
-- Internet: `http_json(url, #{ q: "x" })` dan `http_text(url)`. Situsnya harus disebut di atas script
+- Internet: `http_json(url, #{ q: "x" })` dan `http_text(url)`. Situsnya harus disebut di atas script.
+  `http_json(url, #{}, 404)` tetap memberikan jawabannya kalau server membalas 404
 - Return teks biasa, `#{ html: "<b>…</b>" }`, atau tidak sama sekali (command dihapus). `throw "pesan"`
-  menampilkan kesalahan
+  menampilkan kesalahan; perintah yang ditulis `` `.begini` `` tampil dengan prefix-mu
 
 ```rust
 //! Info repo GitHub
@@ -392,7 +393,8 @@ fn run(ctx) {
 ```
 
 `.paket` menampilkan script yang ikut di dalam program, `.paket font azan` atau `.paket semua`
-memasangnya. Kodenya ada di `scripts/` sebagai contoh.
+memasangnya, dan `.paket perbarui` mengganti yang terpasang dengan versi terbaru (versi lamanya
+disimpan dengan akhiran `.bak`). Kodenya ada di `scripts/` sebagai contoh.
 
 Script tidak punya akses file atau shell. Internet hanya ke situs yang disebutnya, lewat HTTPS, dan
 `.install` menampilkan daftarnya. Script bisa membaca pesan yang kamu reply, jadi periksa dulu script

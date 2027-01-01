@@ -52,11 +52,11 @@ impl Plugin for Filters {
                 Owner,
                 ["filter"],
                 "<kata, kata> | <jawaban>",
-                "Jawab otomatis di chat ini; jawaban bisa dari reply. =kata berarti pesan harus persis sama. {hapus} di jawaban menghapus pesannya. Isian, tombol dan variasi sama seperti di save",
+                "Jawab otomatis di chat ini kalau ada pesan yang memuat kata pemicu. Jawabannya bisa diambil dari pesan yang dibalas. Tulis =kata supaya pesannya harus persis sama, dan {hapus} di jawaban untuk menghapus pesannya. Isian, tombol, dan variasi sama seperti di `.save`",
                 add
             ),
-            cmd!(Owner, ["filters"], "", "Daftar filter chat ini", list),
-            cmd!(Owner, ["stop"], "<kata>", "Hapus filter", stop),
+            cmd!(Owner, ["filters"], "", "Tampilkan daftar filter di chat ini", list),
+            cmd!(Owner, ["stop"], "<kata>", "Hapus sebuah filter", stop),
             cmd!(Owner, ["stopall"], "", "Hapus semua filter di chat ini", stop_all),
         ]
     }

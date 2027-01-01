@@ -10,7 +10,7 @@ use super::{backup, deps};
 use crate::app::{App, LOG};
 use crate::ctx::Ctx;
 use crate::plugin::{ActionFn, Answer, Command, Plugin, Press};
-use crate::ui::{Button, Keyboard, Text, View};
+use crate::ui::{Button, Keyboard, Text, View, prose};
 use crate::util::{fmt_bytes, fmt_duration};
 use crate::{action, cmd, process};
 
@@ -30,7 +30,7 @@ impl Plugin for Status {
             Owner,
             ["status"],
             "",
-            "Periksa koneksi, mesin, program pendukung, cookies dan backup, beserta yang perlu dibenahi",
+            "Periksa koneksi, mesin, program pendukung, cookies, dan backup, lalu sebutkan apa yang perlu dibenahi",
             status
         )]
     }
@@ -175,18 +175,21 @@ fn simple(r: Report, label: &str, tool: &Tool, need: &str) -> Report {
             Bad,
             label,
             "tidak bisa dijalankan",
-            &format!("Pasang ulang {label}: deps pasang"),
+            &format!("Pasang ulang {label} dengan `.deps pasang`"),
         ),
     }
 }
 
 async fn report(app: &App) -> Result<View> {
-    let start = Instant::now();
-    let asked = app.client.invoke(&tl::functions::help::GetNearestDc {});
-    let rpc = tokio::time::timeout(Duration::from_secs(10), asked).await;
-    let rpc = matches!(rpc, Ok(Ok(_))).then(|| start.elapsed().as_millis());
+    let ping = async {
+        let start = Instant::now();
+        let asked = app.client.invoke(&tl::functions::help::GetNearestDc {});
+        let rpc = tokio::time::timeout(Duration::from_secs(10), asked).await;
+        matches!(rpc, Ok(Ok(_))).then(|| start.elapsed().as_millis())
+    };
     let at = |s: &'static str| Path::new(s);
-    let (ytdlp, ffmpeg, ffprobe, deno, node, tesseract, languages, poppler, edge, espeak) = tokio::join!(
+    let (rpc, ytdlp, ffmpeg, ffprobe, deno, node, tesseract, languages, poppler, edge, espeak) = tokio::join!(
+        ping,
         run(&app.config.ytdlp, "--version"),
         run(at("ffmpeg"), "-version"),
         run(at("ffprobe"), "-version"),
@@ -217,7 +220,7 @@ async fn report(app: &App) -> Result<View> {
             Bad,
             "Bot asisten",
             "gagal menyala",
-            "Bot asisten gagal menyala, sebabnya ada di logs",
+            "Bot asisten gagal menyala. Sebabnya ada di `.logs`",
         ),
         None => r.row(Off, "Bot asisten", "tidak dipakai", ""),
     };
@@ -238,7 +241,7 @@ async fn report(app: &App) -> Result<View> {
         },
         "Backup otomatis",
         line,
-        "Backup terakhir gagal, sebabnya ada di logs",
+        "Backup terakhir gagal. Sebabnya ada di `.logs`",
     );
 
     r.text = r.text.section("Mesin").field("Uptime bot", fmt_duration(app.started.elapsed()));
@@ -261,7 +264,7 @@ async fn report(app: &App) -> Result<View> {
             if low { Bad } else { Good },
             "Disk",
             value,
-            "Disk hampir penuh, periksa folder downloads dengan ls",
+            "Disk hampir penuh. Periksa folder downloads dengan `.ls`",
         );
     }
     r.text = r.text.field("Folder data", fmt_bytes(used));
@@ -282,7 +285,7 @@ async fn report(app: &App) -> Result<View> {
                     Bad,
                     "yt-dlp",
                     format!("{v}, ada yang lebih baru"),
-                    "Perbarui yt-dlp dengan deps pasang",
+                    "Perbarui yt-dlp dengan `.deps pasang`",
                 ),
                 false => r.row(Good, "yt-dlp", v, ""),
             }
@@ -295,7 +298,7 @@ async fn report(app: &App) -> Result<View> {
             _ => None,
         };
         let engines = [found(&deno, "Deno", (2, 3)), found(&node, "Node", (22, 0))];
-        let todo = "YouTube butuh Deno 2.3+ atau Node 22+: deps pasang";
+        let todo = "YouTube perlu Deno 2.3+ atau Node 22+. Pasang dengan `.deps pasang`";
         let best = engines.iter().flatten().max_by_key(|x| x.1);
         r = match best {
             Some((v, true)) => r.row(Good, "JavaScript", v, ""),
@@ -311,7 +314,7 @@ async fn report(app: &App) -> Result<View> {
                 Bad,
                 "Cookies",
                 "login YouTube kedaluwarsa",
-                "Ekspor cookies baru, lalu ytcookies",
+                "Ekspor cookies baru, lalu balas filenya dengan `.ytcookies`",
             ),
         };
     }
@@ -325,7 +328,7 @@ async fn report(app: &App) -> Result<View> {
                     Bad,
                     "tesseract",
                     format!("{v}, tanpa bahasa Indonesia"),
-                    "Pasang bahasa Indonesia untuk tesseract: deps pasang",
+                    "Pasang bahasa Indonesia untuk tesseract dengan `.deps pasang`",
                 ),
             }
         }
@@ -349,15 +352,18 @@ async fn report(app: &App) -> Result<View> {
     };
 
     let text = match r.todo.is_empty() {
-        true => r.text.blank().line("Semua yang dipakai siap."),
-        false => r.text.section("Perlu dibenahi").items(r.todo),
+        true => r.text.blank().line("Semua yang dipakai sudah siap."),
+        false => r
+            .text
+            .section("Perlu dibenahi")
+            .items(r.todo.iter().map(|t| prose(t, app.config.prefix))),
     };
     let keys = Keyboard::new().row([Button::call("🔄 Periksa lagi", "status", "")]).close();
     Ok(View::both(text).keys(keys))
 }
 
 async fn status(c: &Ctx) -> Result<()> {
-    c.say("🩺 Memeriksa…").await?;
+    c.progress("🩺 Memeriksa…").await;
     c.show(report(&c.app).await?).await
 }
 

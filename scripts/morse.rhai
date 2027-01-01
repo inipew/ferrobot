@@ -1,4 +1,4 @@
-//! Teks ke morse dan sebaliknya: .morse <teks>, atau reply
+//! Ubah teks ke kode Morse, atau sebaliknya
 fn table() {
     #{ a: ".-", b: "-...", c: "-.-.", d: "-..", e: ".", f: "..-.", g: "--.", h: "....", i: "..",
        j: ".---", k: "-.-", l: ".-..", m: "--", n: "-.", o: "---", p: ".--.", q: "--.-", r: ".-.",
@@ -9,31 +9,42 @@ fn table() {
 }
 fn run(ctx) {
     let text = if ctx.args != "" { ctx.args } else { ctx.reply };
-    if text == "" { throw "tulis teksnya, atau reply ke sebuah pesan"; }
+    // Phones like to turn dots and dashes into these.
+    let plain = text + "";
+    for x in [["…", "..."], ["—", "--"], ["–", "-"], ["−", "-"], ["·", "."], ["•", "."]] { plain.replace(x[0], x[1]); }
+    plain.trim();
+    if plain == "" { throw "teksnya belum ada. Tulis setelah perintahnya, atau balas sebuah pesan"; }
     let t = table();
     let is_morse = true;
-    for c in text.chars() {
+    for c in plain.chars() {
         if !".-/ \n".contains(c) { is_morse = false; break; }
     }
     if is_morse {
         let back = #{};
         for k in t.keys() { back[t[k]] = k; }
-        let out = "";
-        for word in text.split("/") {
-            for code in word.split() { out += back[code] ?? "?"; }
-            out += " ";
+        plain.replace("\n", " / ");
+        let out = [];
+        for word in plain.split("/") {
+            let letters = "";
+            for code in word.split() { letters += back[code] ?? "?"; }
+            if letters != "" { out.push(letters); }
         }
-        out.trim();
-        return out;
-    }
-    let words = [];
-    for word in text.to_lower().split() {
-        let codes = "";
-        for c in word.chars() { codes += (t[c.to_string()] ?? "?") + " "; }
-        codes.trim();
-        words.push(codes);
+        let line = "";
+        for w in out { line += if line == "" { w } else { " " + w }; }
+        return line;
     }
     let out = "";
-    for w in words { out += if out == "" { w } else { " / " + w }; }
-    #{ html: `<code>${esc(out)}</code>` }
+    let missing = false;
+    for word in text.to_lower().split() {
+        let codes = "";
+        for c in word.chars() {
+            let code = t[c.to_string()];
+            if code == () { missing = true; continue; }
+            codes += if codes == "" { code } else { " " + code };
+        }
+        if codes != "" { out += if out == "" { codes } else { " / " + codes }; }
+    }
+    if out == "" { throw "tidak ada huruf atau angka yang punya kode Morse di teks itu"; }
+    let note = if missing { "\n<i>Karakter tanpa kode Morse dilewati.</i>" } else { "" };
+    #{ html: `<code>${esc(out)}</code>${note}` }
 }

@@ -119,7 +119,7 @@ async fn only_the_owner_can_trigger_owner_commands() {
 
     let friend = PeerId::user(FRIEND).unwrap().to_string();
     app.store.set(SUDO, &friend, &"friend").unwrap();
-    assert!(!runs(&app, M { out: false, ..cmd() }).await, "sudo user, owner-only command");
+    assert!(!runs(&app, M { out: false, ..cmd() }).await, "pengguna sudo, owner-only command");
 }
 
 #[tokio::test]

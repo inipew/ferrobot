@@ -74,12 +74,12 @@ async fn state(app: &App) -> Result<Option<State>> {
 
 fn describe(st: &State) -> String {
     let secs = |s| fmt_duration(Duration::from_secs(s));
-    let mut out = format!("💤 Lagi AFK sejak {} lalu", secs(now().saturating_sub(st.since)));
+    let mut out = format!("💤 Sedang AFK sejak {} yang lalu", secs(now().saturating_sub(st.since)));
     if !st.note.html.is_empty() {
         out += &format!("\n{}", st.note.html);
     }
     if let Some(t) = st.until {
-        out += &format!("\nKira-kira balik {} lagi", secs(t.saturating_sub(now())));
+        out += &format!("\nKira-kira kembali {} lagi", secs(t.saturating_sub(now())));
     }
     out
 }
@@ -136,9 +136,9 @@ async fn finish(app: &App) -> Result<()> {
 fn summary(gone: Duration, missed: &[Missed]) -> String {
     let mut out = format!("👋 AFK selesai setelah {}", fmt_duration(gone));
     if missed.is_empty() {
-        return out + "\nTidak ada yang mencari kamu.";
+        return out + "\nTidak ada yang mencarimu.";
     }
-    out += "\n<b>Yang mencari kamu</b>";
+    out += "\n<b>Yang mencarimu</b>";
     for m in missed.iter().take(MAX_MISSED) {
         out += &format!("\n• {} ({} pesan)", m.label, m.count);
     }
@@ -159,14 +159,14 @@ impl Plugin for Afk {
                 Owner,
                 ["afk"],
                 "[durasi] [alasan]",
-                "Jawab otomatis PM dan mention. Berhenti saat kamu menulis pesan atau durasi habis. Reply ke foto/sticker untuk melampirkannya",
+                "Jawab PM dan mention secara otomatis saat kamu tidak di tempat. Berhenti sendiri begitu kamu menulis pesan atau waktunya habis. Balas foto atau stiker untuk melampirkannya",
                 afk
             ),
             cmd!(
                 Owner,
                 ["afkset"],
                 "[pm|grup on|off] [jeda 5m]",
-                "Atur di mana AFK menjawab, dan jeda antar jawaban ke orang yang sama",
+                "Atur di mana AFK menjawab, serta jeda sebelum menjawab orang yang sama lagi",
                 afkset
             ),
         ]
@@ -256,8 +256,8 @@ async fn afk(c: &Ctx) -> Result<()> {
     c.app.store.remove(NS, "missed")?;
     c.app.store.set(NS, "state", &State { since: now(), until, note })?;
     let end = match secs {
-        Some(s) => format!("Selesai {} lagi, atau saat", fmt_duration(Duration::from_secs(s))),
-        None => "Selesai saat".into(),
+        Some(s) => format!("AFK berhenti {} lagi, atau saat", fmt_duration(Duration::from_secs(s))),
+        None => "AFK berhenti saat".into(),
     };
     c.say(format!("💤 AFK aktif. {end} kamu menulis pesan di chat mana pun.")).await
 }
@@ -292,7 +292,7 @@ async fn panel(app: &App) -> Result<View> {
         .blank();
     text = match state(app).await? {
         Some(st) => text.line(raw(describe(&st))),
-        None => text.line("Sekarang tidak AFK."),
+        None => text.line("Saat ini kamu tidak AFK."),
     };
     let keys = Keyboard::new()
         .row([Button::toggle("PM", pm, "afk", "pm"), Button::toggle("Grup", group, "afk", "grup")])

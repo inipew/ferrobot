@@ -360,7 +360,7 @@ impl App {
 
     pub async fn known_peer(&self, id: PeerId) -> Result<PeerRef> {
         self.session.peer_ref(id).await?.ok_or_else(|| {
-            anyhow!("akun ini belum pernah melihat peer tersebut; pakai @username atau reply")
+            anyhow!("akun ini belum pernah bertemu dia. Pakai @username, atau balas pesannya")
         })
     }
 

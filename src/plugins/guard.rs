@@ -239,7 +239,7 @@ impl Guard {
             }
         }
         let text = format!(
-            "👋 {}, gabung dulu ke @{} supaya bisa menulis di sini.",
+            "👋 {}, bergabung dulu ke @{} supaya bisa menulis di sini.",
             mention(user, &who),
             esc(&need.username)
         );
@@ -268,40 +268,40 @@ impl Plugin for Guard {
     }
     fn commands(&self) -> Vec<Command> {
         vec![
-            cmd!(Owner, ["guard"], "", "Panel penjaga grup ini", guard),
+            cmd!(Owner, ["guard"], "", "Buka panel penjaga grup ini", guard),
             cmd!(
                 Owner,
                 ["antiflood"],
                 "[on|off] [6/8] [aksi mute 1h]",
-                "Tindak anggota yang mengirim lebih dari 6 pesan dalam 8 detik. Aksi: hapus, warn, mute, kick, ban",
+                "Tindak anggota yang mengirim terlalu banyak pesan, misalnya 6/8 untuk lebih dari 6 pesan dalam 8 detik. Aksinya hapus, warn, mute, kick, atau ban",
                 antiflood
             ),
             cmd!(
                 Owner,
                 ["blacklist"],
                 "[kata, kata] [aksi warn]",
-                "Hapus pesan anggota yang memuat kata ini, juga lewat edit. Tanpa argumen: daftar",
+                "Hapus pesan anggota yang memuat kata ini, juga kalau ditambahkan lewat edit. Tanpa kata, daftarnya ditampilkan",
                 blacklist
             ),
             cmd!(
                 Owner,
                 ["unblacklist"],
                 "<kata, kata | semua>",
-                "Keluarkan dari blacklist",
+                "Keluarkan kata dari blacklist",
                 unblacklist
             ),
             cmd!(
                 Owner,
                 ["cleanservice"],
                 "[on|off]",
-                "Hapus pesan join, keluar dan pin",
+                "Hapus pemberitahuan tentang anggota yang masuk atau keluar, dan tentang pesan yang disematkan",
                 cleanservice
             ),
             cmd!(
                 Owner,
                 ["fsub"],
                 "[@channel|off]",
-                "Anggota harus gabung ke channel ini sebelum bisa menulis. Kamu harus admin di channel itu",
+                "Wajibkan anggota bergabung ke sebuah channel sebelum bisa menulis. Kamu harus menjadi admin di channel itu",
                 fsub
             ),
         ]
@@ -390,7 +390,10 @@ async fn antiflood(c: &Ctx) -> Result<()> {
             "on" => on = Some(true),
             "off" => on = Some(false),
             w => {
-                rate = Some(parse_rate(w).context("contoh: antiflood 6/8 aksi mute 1h")?);
+                rate =
+                    Some(parse_rate(w).context(
+                        "batasnya tidak dikenali. Contoh: `.antiflood 6/8 aksi mute 1h`",
+                    )?);
             }
         }
     }
@@ -414,7 +417,7 @@ async fn blacklist(c: &Ctx) -> Result<()> {
             .title("🚫 Blacklist grup ini")
             .field("Aksi", r.words_action.label())
             .items(r.words.iter().map(code))
-            .when(r.words.is_empty(), |t| t.hint("Belum ada kata"));
+            .when(r.words.is_empty(), |t| t.hint("Belum ada kata."));
         return c.show(text).await;
     }
     change(&c.app, c.msg.peer_id(), |r| {
@@ -472,7 +475,7 @@ async fn fsub(c: &Ctx) -> Result<()> {
             // Only admins can look up members. Without this check everyone would be let through.
             let me = c.app.client.get_permissions(peer, c.app.me.peer).await;
             if !me.is_ok_and(|p| p.is_admin()) {
-                bail!("kamu harus admin di @{name} supaya keanggotaan bisa dicek");
+                bail!("kamu harus menjadi admin di @{name} supaya keanggotaannya bisa diperiksa");
             }
             let need = MustJoin { peer, username: name.into() };
             change(&c.app, c.msg.peer_id(), |r| r.must_join = Some(need))?;
@@ -515,9 +518,9 @@ fn panel(app: &App, chat: PeerId) -> View {
             &format!("Blacklist: {} kata → {}", r.words.len(), r.words_action.label()),
             !r.words.is_empty(),
         )
-        .switch("Bersihkan pesan join/keluar/pin", r.clean)
+        .switch("Bersihkan pesan masuk, keluar, dan sematan", r.clean)
         .switch(&format!("Wajib gabung: {}", join.as_deref().unwrap_or("-")), join.is_some())
-        .hint(format!("Admin dan sudo user tidak terkena. Detail: {p}help guard"));
+        .hint(format!("Admin dan pengguna sudo tidak terkena. Detail: {p}help guard"));
     let call = |label: String, key: &str| Button::call(label, "guard", format!("{chat} {key}"));
     let toggle =
         |label: &str, on, key: &str| Button::toggle(label, on, "guard", format!("{chat} {key}"));

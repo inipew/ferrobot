@@ -50,6 +50,60 @@ pub fn link(text: impl Into<Html>, url: &str) -> Html {
     Html(format!("<a href=\"{}\">{}</a>", esc(url), text.into()))
 }
 
+/// Programs and the like that are written small, also at the start of a sentence.
+const SMALL: &[&str] = &[
+    "apt-get",
+    "bot_token",
+    "cas_key",
+    "deno",
+    "edge-tts",
+    "espeak-ng",
+    "ffmpeg",
+    "ffprobe",
+    "node",
+    "tesseract",
+    "xz",
+    "yt-dlp",
+];
+
+/// A capital at the start and a period at the end. Errors are written without, because some
+/// continue a sentence.
+fn sentence(s: &str) -> String {
+    let s = s.trim();
+    let first = s.split([' ', ':']).next().unwrap_or_default();
+    let mut out = String::with_capacity(s.len() + 1);
+    let mut rest = s.chars();
+    if first.contains(['.', '/', '=', '@']) || SMALL.contains(&first) {
+        out.push_str(s);
+    } else if let Some(c) = rest.next() {
+        out.extend(c.to_uppercase());
+        out.push_str(rest.as_str());
+    }
+    // Not after an address or the output of a program, where it would seem to belong to it.
+    let last = s.rsplit(char::is_whitespace).next().unwrap_or_default();
+    let open = s.ends_with(|c: char| c.is_alphanumeric() || ")\"%>}]`".contains(c));
+    if open && !last.contains("://") && !s.contains('\n') {
+        out.push('.');
+    }
+    out
+}
+
+/// A text in which commands are written as `` `.ban 1d` ``. They are shown with the real prefix,
+/// and as code, which a tap copies.
+pub fn prose(text: &str, prefix: char) -> Html {
+    let text = sentence(text);
+    let mut out = String::new();
+    let mut rest = text.as_str();
+    while let Some((before, after)) = rest.split_once("`.")
+        && let Some((command, tail)) = after.split_once('`')
+    {
+        out += &format!("{}<code>{}</code>", esc(before), esc(&format!("{prefix}{command}")));
+        rest = tail;
+    }
+    out.push_str(&esc(rest));
+    Html(out)
+}
+
 /// HTML without its tags.
 pub fn plain(html: &str) -> String {
     parse_html_message(html).0
@@ -413,6 +467,23 @@ mod tests {
              • <a href=\"tg://user?id=1\">Budi</a>\n<u>ok</u>"
         );
         assert_eq!(b(code("x")).to_string(), "<b><code>x</code></b>");
+    }
+
+    #[test]
+    fn sentences_with_commands() {
+        let p = |s| prose(s, '!').to_string();
+        assert_eq!(
+            p("kota <?>. Contoh: `.cuaca a`, atau `.wiki b`."),
+            "Kota &lt;?&gt;. Contoh: <code>!cuaca a</code>, atau <code>!wiki b</code>."
+        );
+        assert_eq!(p("a `b` `.c"), "A `b` `.c.");
+        assert_eq!(p("grup ini"), "Grup ini.");
+        assert_eq!(p("sudah?"), "Sudah?");
+        assert_eq!(p("pakai `.x`"), "Pakai <code>!x</code>.");
+        assert_eq!(p("yt-dlp belum terpasang"), "yt-dlp belum terpasang.");
+        assert_eq!(p("ffmpeg gagal: a\nb"), "ffmpeg gagal: a\nb");
+        assert_eq!(p("buka https://a.b/c"), "Buka https://a.b/c");
+        assert_eq!(p(""), "");
     }
 
     #[test]

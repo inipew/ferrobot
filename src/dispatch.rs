@@ -12,8 +12,8 @@ use crate::app::{App, MARK};
 use crate::ctx::{Ctx, split_first};
 use crate::plugin::{Access, BoxFuture, Event, Flow, parse_command};
 use crate::tasks::Single;
-use crate::ui::flatten;
-use crate::util::{PANICKED, caught, esc, lock};
+use crate::ui::{flatten, prose};
+use crate::util::{PANICKED, caught, lock};
 
 pub const SUDO: &str = "sudo";
 pub const ALIAS: &str = "alias";
@@ -206,49 +206,36 @@ fn is_sudo(app: &App, sender: Option<PeerId>) -> bool {
 async fn report(ctx: &Ctx, name: &str, result: Result<()>) {
     let Err(e) = result else { return };
     warn!(command = name, "{e:#}");
-    if let Err(e) = ctx.say(format!("❌ {}", examples(&explain(&e), ctx.app.config.prefix))).await
-    {
+    if let Err(e) = ctx.say(format!("❌ {}", prose(&explain(&e), ctx.app.config.prefix))).await {
         warn!(command = name, "could not report the error: {e:#}");
     }
-}
-
-/// Error texts name commands as `` `.ban 1d` ``. Shown with the real prefix, and as code, which a
-/// tap copies.
-fn examples(text: &str, prefix: char) -> String {
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some((before, after)) = rest.split_once("`.")
-        && let Some((command, tail)) = after.split_once('`')
-    {
-        out += &format!("{}<code>{}</code>", esc(before), esc(&format!("{prefix}{command}")));
-        rest = tail;
-    }
-    out.push_str(&esc(rest));
-    out
 }
 
 /// Turns the most common Telegram errors into something readable.
 pub fn explain(e: &anyhow::Error) -> String {
     if let Some(InvocationError::Rpc(rpc)) = e.downcast_ref::<InvocationError>() {
         let known = match rpc.name.as_str() {
-            "CHAT_ADMIN_REQUIRED" | "RIGHT_FORBIDDEN" => "butuh hak admin untuk itu",
-            "USER_ADMIN_INVALID" => "tidak bisa: dia admin",
+            "CHAT_ADMIN_REQUIRED" | "RIGHT_FORBIDDEN" => "untuk itu perlu hak admin",
+            "USER_ADMIN_INVALID" => "tidak bisa, karena dia admin",
             "USER_NOT_PARTICIPANT" => "dia bukan anggota grup ini",
-            "CHAT_INVALID" => "grup biasa tidak mendukung ini, ubah dulu ke supergroup",
+            "CHAT_INVALID" => "grup biasa tidak mendukung ini. Ubah dulu menjadi supergroup",
             "MESSAGE_DELETE_FORBIDDEN" => "pesan itu tidak bisa dihapus",
-            "CHAT_FORWARDS_RESTRICTED" => "chat ini melarang forward/simpan konten",
+            "CHAT_FORWARDS_RESTRICTED" => "chat ini melarang isinya diteruskan atau disimpan",
             "FLOOD_WAIT" => {
-                return format!("kena limit Telegram, coba lagi {} detik", rpc.value.unwrap_or(0));
+                return format!(
+                    "Telegram sedang membatasi. Coba lagi {} detik lagi",
+                    rpc.value.unwrap_or(0)
+                );
             }
-            "STICKER_EMOJI_INVALID" => "emoji itu tidak bisa dipakai untuk sticker",
+            "STICKER_EMOJI_INVALID" => "emoji itu tidak bisa dipakai untuk stiker",
             "PACK_TITLE_INVALID" => "judul pack tidak valid",
-            "STICKER_INVALID" | "STICKERSET_INVALID" => "sticker itu bukan dari pack milikmu",
+            "STICKER_INVALID" | "STICKERSET_INVALID" => "stiker itu bukan bagian dari pack milikmu",
             _ => return format!("Telegram: {}", rpc.name),
         };
         return known.into();
     }
     if e.downcast_ref().is_some_and(crate::link::is_network) {
-        return "koneksi ke Telegram terputus, coba lagi".into();
+        return "koneksi ke Telegram terputus. Coba lagi".into();
     }
     format!("{e:#}")
 }
@@ -261,15 +248,6 @@ mod tests {
     fn aliases() {
         assert_eq!(expand("ban 1d", "spam"), ("ban".into(), "1d spam".into()));
         assert_eq!(expand("Ping", ""), ("ping".into(), "".into()));
-    }
-
-    #[test]
-    fn examples_in_errors() {
-        assert_eq!(
-            examples("kota <?>. Contoh: `.cuaca a`, atau `.wiki b`.", '!'),
-            "kota &lt;?&gt;. Contoh: <code>!cuaca a</code>, atau <code>!wiki b</code>."
-        );
-        assert_eq!(examples("a `b` `.c", '.'), "a `b` `.c");
     }
 
     #[test]

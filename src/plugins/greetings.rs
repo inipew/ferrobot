@@ -87,13 +87,25 @@ impl Plugin for Greetings {
                 Owner,
                 ["setwelcome"],
                 "<teks>",
-                "Sambut anggota baru di grup ini; bisa dari reply. Isian, tombol dan variasi sama seperti di save",
+                "Sambut anggota baru di grup ini. Isinya bisa diambil dari pesan yang dibalas. Isian, tombol, dan variasi sama seperti di `.save`",
                 set_welcome
             ),
-            cmd!(Owner, ["setgoodbye"], "<teks>", "Pesan saat anggota keluar", set_goodbye),
-            cmd!(Owner, ["clearwelcome"], "", "Matikan sambutan", clear_welcome),
-            cmd!(Owner, ["cleargoodbye"], "", "Matikan pesan keluar", clear_goodbye),
-            cmd!(Owner, ["greetings"], "", "Lihat sambutan grup ini", greetings),
+            cmd!(
+                Owner,
+                ["setgoodbye"],
+                "<teks>",
+                "Kirim pesan saat ada anggota yang keluar. Caranya sama seperti `.setwelcome`",
+                set_goodbye
+            ),
+            cmd!(Owner, ["clearwelcome"], "", "Matikan sambutan di grup ini", clear_welcome),
+            cmd!(Owner, ["cleargoodbye"], "", "Matikan pesan keluar di grup ini", clear_goodbye),
+            cmd!(
+                Owner,
+                ["greetings"],
+                "",
+                "Tampilkan sambutan dan pesan keluar grup ini",
+                greetings
+            ),
         ]
     }
 
@@ -167,7 +179,7 @@ async fn greetings(c: &Ctx) -> Result<()> {
         };
     }
     c.show(text.hint(
-        "Di grup besar Telegram tidak mengirim pesan join/keluar, jadi sambutan tidak muncul di sana.",
+        "Di grup besar, Telegram tidak memberi tahu siapa yang masuk atau keluar, jadi sambutan tidak muncul di sana.",
     ))
     .await
 }

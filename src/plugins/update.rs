@@ -34,7 +34,7 @@ impl Plugin for Updates {
             Owner,
             ["update"],
             "[pasang | balik | kabari on | kabari off]",
-            "Cek versi baru di GitHub. pasang: unduh, pasang dan mulai ulang; kembali sendiri kalau gagal menyala. balik: ke versi sebelumnya. kabari: beri tahu kalau ada versi baru",
+            "Periksa versi baru di GitHub. Dengan pasang, versi baru diunduh dan dipasang, lalu bot mulai ulang; kalau gagal menyala, bot kembali sendiri ke versi lama. Dengan balik, bot kembali ke versi sebelumnya. Dengan kabari on, kamu diberi tahu kalau ada versi baru",
             command
         )]
     }
@@ -71,7 +71,8 @@ fn read(release: Release, name: &str) -> Result<Found> {
 }
 
 async fn latest(app: &App) -> Result<Found> {
-    let name = update::asset().context("tidak ada rilis untuk jenis mesin ini, build sendiri")?;
+    let name = update::asset()
+        .context("tidak ada rilis untuk jenis mesin ini, jadi harus dibangun sendiri")?;
     read(Release::get(app, &app.config.update_repo, None).await?, name)
 }
 
@@ -101,7 +102,7 @@ fn describe(app: &App, r: &Found) -> View {
 async fn command(c: &Ctx) -> Result<()> {
     match c.args.as_str() {
         "" => {
-            c.say("🔎 Mengecek GitHub…").await?;
+            c.progress("🔎 Memeriksa GitHub…").await;
             let r = latest(&c.app).await?;
             c.show(describe(&c.app, &r)).await
         }
@@ -127,11 +128,11 @@ async fn command(c: &Ctx) -> Result<()> {
         }
         "kabari on" => {
             c.app.store.set(NS, "next", &c.app.now().timestamp().as_second())?;
-            c.say("🔔 Kamu diberi tahu kalau ada versi baru. Dicek sekali sehari").await
+            c.say("🔔 Kamu akan diberi tahu kalau ada versi baru. Diperiksa sekali sehari").await
         }
         "kabari off" => {
             c.app.store.remove(NS, "next")?;
-            c.say("🔕 Tidak lagi mengecek versi baru").await
+            c.say("🔕 Versi baru tidak lagi diperiksa otomatis").await
         }
         _ => bail!(
             "pilihannya `.update`, `.update pasang`, `.update balik`, atau `.update kabari on`"
@@ -158,8 +159,10 @@ async fn press(p: &Press) -> Result<Answer> {
     }
     // Telegram waits only a few seconds for the answer to a press.
     let app = p.app.clone();
-    let text =
-        format!("⬇️ Memasang {}. Bot mulai ulang sendiri, dan hasilnya dikabarkan.", r.version);
+    let text = format!(
+        "⬇️ Memasang {}. Bot akan mulai ulang sendiri, lalu mengabari hasilnya.",
+        r.version
+    );
     tokio::spawn(async move {
         let done = match install(&app, &r, None).await {
             Ok(()) => restart(&app, None).await,
@@ -167,7 +170,7 @@ async fn press(p: &Press) -> Result<Answer> {
         };
         if let Err(e) = done {
             warn!("update: {e:#}");
-            let text = format!("❌ Update gagal: {}", esc(&format!("{e:#}")));
+            let text = format!("❌ Pembaruan gagal: {}", esc(&format!("{e:#}")));
             if let Err(e) = app.notify(&View::html(text)).await {
                 warn!("{e:#}");
             }
@@ -179,7 +182,7 @@ async fn press(p: &Press) -> Result<Answer> {
 /// Downloads a version, checks it, and puts it in place. Shows progress in `c`.
 async fn install(app: &App, r: &Found, c: Option<&Ctx>) -> Result<()> {
     static BUSY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let _busy = BUSY.try_lock().context("update lain sedang berjalan")?;
+    let _busy = BUSY.try_lock().context("pembaruan lain sedang berjalan")?;
     let new = Part(update::new(&app.exe));
     let folder = app.exe.parent().unwrap_or(&app.exe).display().to_string();
     // Before the download, so that a folder without permission is noticed at once.

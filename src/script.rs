@@ -9,7 +9,7 @@ use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
-use base64::prelude::BASE64_STANDARD as STANDARD;
+use base64::prelude::{BASE64_STANDARD as STANDARD, BASE64_STANDARD_NO_PAD as STANDARD_NO_PAD};
 use rhai::module_resolvers::DummyModuleResolver;
 use rhai::{AST, Array, Dynamic, Engine, EvalAltResult, Map, Scope};
 
@@ -31,8 +31,9 @@ struct Script {
 pub enum Ask {
     Edit(Output),
     Sleep(u64),
-    /// An address and its query. The answer is the body.
-    Get(String, Vec<(String, String)>),
+    /// An address, its query, and an error status whose body is wanted as well. The answer is the
+    /// body.
+    Get(String, Vec<(String, String)>, Option<u16>),
 }
 
 pub type Request = (Ask, oneshot::Sender<Result<String, String>>);
@@ -46,7 +47,7 @@ thread_local! {
 fn ask(what: Ask) -> Result<String, Fail> {
     let bot = BOT
         .with_borrow(Clone::clone)
-        .ok_or("fungsi ini hanya bisa dipakai di script yang terpasang")?;
+        .ok_or("fungsi ini hanya bisa dipakai di skrip yang terpasang")?;
     let (tx, rx) = oneshot::channel();
     // The other side disappears when the command is cancelled, which ends the script here.
     bot.blocking_send((what, tx)).map_err(|_| "dibatalkan")?;
@@ -54,8 +55,12 @@ fn ask(what: Ask) -> Result<String, Fail> {
 }
 
 fn get(url: &str, query: Map) -> Result<String, Fail> {
+    get_also(url, query, None)
+}
+
+fn get_also(url: &str, query: Map, status: Option<u16>) -> Result<String, Fail> {
     let query = query.into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-    ask(Ask::Get(url.into(), query))
+    ask(Ask::Get(url.into(), query, status))
 }
 
 fn json(text: &str) -> Result<Dynamic, Fail> {
@@ -139,6 +144,10 @@ fn engine(store: Arc<Store>, zone: jiff::tz::TimeZone) -> Engine {
     e.register_fn("to_char", |n: i64| -> Result<char, Fail> {
         u32::try_from(n).ok().and_then(char::from_u32).ok_or_else(|| "bukan kode huruf".into())
     });
+    // Unlike `parse_int`, no error: () for anything that is not a number.
+    e.register_fn("number", |s: &str| -> Dynamic {
+        s.trim().parse::<i64>().map_or(Dynamic::UNIT, Dynamic::from)
+    });
     e.register_fn("split_first", |s: &str| -> Array {
         let (a, b) = crate::ctx::split_first(s);
         vec![a.into(), b.into()]
@@ -146,7 +155,10 @@ fn engine(store: Arc<Store>, zone: jiff::tz::TimeZone) -> Engine {
     let text = |b: Vec<u8>| String::from_utf8(b).map_err(|_| Fail::from("hasilnya bukan teks"));
     e.register_fn("b64", |s: &str| STANDARD.encode(s));
     e.register_fn("unb64", move |s: &str| -> Result<String, Fail> {
-        text(STANDARD.decode(s.trim()).map_err(|_| "itu bukan base64")?)
+        // Also the form for links, and without the signs at the end.
+        let s: String = s.chars().filter(|c| !c.is_whitespace() && *c != '=').collect();
+        let s = s.replace('-', "+").replace('_', "/");
+        text(STANDARD_NO_PAD.decode(s).map_err(|_| "itu bukan Base64")?)
     });
     e.register_fn("hex", |s: &str| s.bytes().map(|b| format!("{b:02x}")).collect::<String>());
     e.register_fn("unhex", move |s: &str| -> Result<String, Fail> {
@@ -170,6 +182,10 @@ fn engine(store: Arc<Store>, zone: jiff::tz::TimeZone) -> Engine {
     e.register_fn("http_text", get);
     e.register_fn("http_json", |url: &str| json(&get(url, Map::new())?));
     e.register_fn("http_json", |url: &str, query: Map| json(&get(url, query)?));
+    // With a status such as 404, its answer is returned instead of ending the script.
+    e.register_fn("http_json", |url: &str, query: Map, status: i64| {
+        json(&get_also(url, query, u16::try_from(status).ok())?)
+    });
     let s = store.clone();
     e.register_fn("store_get", move |k: &str| -> Dynamic {
         s.get::<Dynamic>(NS, k).unwrap_or(Dynamic::UNIT)
@@ -218,9 +234,9 @@ impl Scripts {
             }
             let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
             let loaded = if !valid_name(&name) {
-                Err(anyhow!("nama harus huruf kecil, angka atau _"))
+                Err(anyhow!("namanya hanya boleh berisi huruf kecil, angka, dan _"))
             } else if reserved(&name) {
-                Err(anyhow!("bentrok dengan command bawaan"))
+                Err(anyhow!("namanya sama dengan perintah bawaan"))
             } else {
                 read(&path).and_then(|src| self.compile(&src))
             };
@@ -239,7 +255,7 @@ impl Scripts {
     /// Checks the source, then writes it to the script folder and loads it.
     pub fn install(&self, name: &str, src: &str) -> Result<()> {
         if !valid_name(name) {
-            bail!("nama script harus huruf kecil, angka atau _");
+            bail!("nama skrip hanya boleh berisi huruf kecil, angka, dan _");
         }
         let script = self.compile(src)?;
         std::fs::create_dir_all(&self.dir)?;
@@ -248,9 +264,25 @@ impl Scripts {
         Ok(())
     }
 
+    /// The code of an installed script.
+    pub fn source(&self, name: &str) -> Option<String> {
+        if !self.has(name) {
+            return None;
+        }
+        read(&self.dir.join(format!("{name}.rhai"))).ok()
+    }
+
+    /// Like `install`, keeping what was there as `<name>.rhai.bak`.
+    pub fn replace(&self, name: &str, src: &str) -> Result<()> {
+        if let Some(old) = self.source(name) {
+            std::fs::write(self.dir.join(format!("{name}.rhai.bak")), old)?;
+        }
+        self.install(name, src)
+    }
+
     pub fn uninstall(&self, name: &str) -> Result<()> {
         if !valid_name(name) || !self.has(name) {
-            bail!("tidak ada script bernama {name}");
+            bail!("tidak ada skrip bernama {name}");
         }
         std::fs::remove_file(self.dir.join(format!("{name}.rhai")))?;
         self.write().remove(name);
@@ -295,7 +327,7 @@ impl Scripts {
             .read()
             .get(name)
             .cloned()
-            .with_context(|| format!("tidak ada script bernama {name}"))?;
+            .with_context(|| format!("tidak ada skrip bernama {name}"))?;
         let engine = self.engine.clone();
         tokio::task::spawn_blocking(move || {
             BOT.set(bot);
@@ -307,12 +339,49 @@ impl Scripts {
     }
 
     pub async fn eval(&self, code: String) -> Result<String> {
+        if let Some(n) = calculate(&self.engine, &code) {
+            return Ok(n);
+        }
         let engine = self.engine.clone();
         tokio::task::spawn_blocking(move || {
             engine.eval::<Dynamic>(&code).map(|v| v.to_string()).map_err(|e| anyhow!("{e}"))
         })
         .await?
     }
+}
+
+/// Plain arithmetic, the way a calculator does it: for Rhai 10 / 4 is 2, and 2 ^ 3 is 1.
+fn calculate(engine: &Engine, code: &str) -> Option<String> {
+    let known = |c: char| c.is_ascii_digit() || " +-*/^%().x×÷".contains(c);
+    if code.len() > 500 || !code.chars().all(known) || !code.contains(|c: char| c.is_ascii_digit())
+    {
+        return None;
+    }
+    let code = code.replace(['x', '×'], "*").replace('÷', "/").replace('^', "**");
+    // All numbers as fractions.
+    let (mut out, mut number) = (String::new(), String::new());
+    for c in code.chars().chain([' ']) {
+        if c.is_ascii_digit() || c == '.' {
+            number.push(c);
+            continue;
+        }
+        if !number.is_empty() {
+            let n: f64 = std::mem::take(&mut number).parse().ok()?;
+            out += &format!("{n:?}");
+        }
+        out.push(c);
+    }
+    let n = engine.eval_expression::<f64>(&out).ok()?;
+    Some(match n {
+        n if !n.is_finite() => "tidak terdefinisi".into(),
+        // Hides what fractions in binary add: 0.1 + 0.2 is not 0.30000000000000004.
+        n if n.abs() < 1e15 && (n == 0.0 || n.abs() > 1e-6) => {
+            let s = format!("{n:.10}");
+            let s = s.trim_end_matches('0').trim_end_matches('.');
+            if s == "-0" { "0".into() } else { s.into() }
+        }
+        n => format!("{n:e}"),
+    })
 }
 
 /// What a script says with `throw` is meant for the user, without the place in the code.
@@ -393,7 +462,21 @@ mod tests {
         assert!(s.eval("loop {}".into()).await.is_err());
         assert!(s.eval("import \"x\" as x;".into()).await.is_err());
         assert_eq!(s.eval("2 ** 10 + 1".into()).await.unwrap(), "1025");
-        assert!(s.eval("1 / 0".into()).await.is_err());
+        for (code, want) in [
+            ("10/4", "2.5"),
+            ("0.1+0.2", "0.3"),
+            ("2^3", "8"),
+            ("3 x (4 - 1) ÷ 2", "4.5"),
+            ("1/0", "tidak terdefinisi"),
+            ("-7 % 4", "-3"),
+            ("2 ** 64", "1.8446744073709552e19"),
+            ("1000000 * 1000000", "1000000000000"),
+            // Everything else is code.
+            ("let a = 10; a / 4", "2"),
+        ] {
+            assert_eq!(s.eval(code.into()).await.unwrap(), want, "{code}");
+        }
+        assert!(s.eval("let a = 0; 1 / a".into()).await.is_err());
     }
 
     #[tokio::test]
@@ -405,20 +488,19 @@ mod tests {
         ] {
             s.install(name, src).unwrap();
         }
-        let n: i64 = {
-            let t = s.run("dadu", ctx("1"), None).await.unwrap().unwrap().text;
-            t.chars().filter(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap()
-        };
-        assert_eq!(n, 1);
+        let t = s.run("dadu", ctx("2"), None).await.unwrap().unwrap().text;
+        assert!(["🎲 1", "🎲 2"].contains(&&*t), "{t}");
         s.run("todo", ctx("beli <kopi>"), None).await.unwrap();
         s.run("todo", ctx("cuci"), None).await.unwrap();
         let t = s.run("todo", ctx(""), None).await.unwrap().unwrap();
-        assert_eq!(t.text, "<b>📝 Tugas</b>\n1. beli &lt;kopi&gt;\n2. cuci");
+        assert_eq!(t.text, "<b>📝 Daftar tugas</b>\n1. beli &lt;kopi&gt;\n2. cuci");
         s.run("todo", ctx("done 1"), None).await.unwrap();
         let t = s.run("todo", ctx(""), None).await.unwrap().unwrap().text;
         assert!(t.contains("1. cuci") && !t.contains("kopi"));
-        let t = s.run("todo", ctx("done 9"), None).await.unwrap().unwrap().text;
-        assert!(t.contains("tidak ada"));
+        for bad in ["done 9", "done", "selesai x"] {
+            let e = s.run("todo", ctx(bad), None).await.unwrap_err().to_string();
+            assert!(e.contains("dari 1 sampai 1"), "{e}");
+        }
     }
 
     /// Runs a script of the package without a bot.
@@ -461,8 +543,15 @@ mod tests {
         assert!(run("kalender", "", "").await.unwrap().contains("hari ini tanggal"));
         assert!(run("kalender", "13", "").await.is_err());
         // Without a bot there is no internet, and nothing to edit.
-        assert!(run("azan", "bandung", "").await.unwrap_err().contains("script yang terpasang"));
-        assert!(run("gh", "../x", "").await.unwrap_err().contains("contoh: gh"));
+        assert!(run("azan", "bandung", "").await.unwrap_err().contains("skrip yang terpasang"));
+        assert!(run("gh", "../x", "").await.unwrap_err().contains("Contoh: `.gh"));
+        // What the phone makes of typed dots and dashes.
+        assert_eq!(run("morse", "… — …", "").await.unwrap(), "sms");
+        assert!(run("dadu", "abc", "").await.unwrap_err().contains("harus angka"));
+        assert!(run("dadu", "0", "").await.is_err());
+        assert!(run("kalender", "feb 2028", "").await.unwrap().contains("Februari 2028"));
+        assert_eq!(run("sandi", "buka b64 aGFsbyDDqQ", "").await.unwrap(), "<code>halo é</code>");
+        assert!(run("tod", "apa", "").await.is_err());
         assert!(run("kamus", "a/b", "").await.unwrap_err().contains("satu kata"));
         for (name, src) in crate::plugins::scripts::BUNDLED {
             assert!(!s.compile(src).unwrap().help.is_empty(), "{name}");

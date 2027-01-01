@@ -62,14 +62,14 @@ impl Plugin for Backup {
                 Owner,
                 ["backup"],
                 "[auto [tiap hari 03:00 | off]]",
-                "Kirim backup pengaturan, notes, filter dan script ke chat log (tanpa session). auto: berkala, dan 7 yang terakhir disimpan",
+                "Kirim backup pengaturan, note, filter, dan skrip ke chat log. Login Telegram tidak ikut. Dengan auto, backup dibuat berkala dan 7 yang terakhir disimpan",
                 backup
             ),
             cmd!(
                 Owner,
                 ["restore"],
                 "",
-                "Pulihkan dari file backup yang di-reply. Mengganti semua data sekarang",
+                "Pulihkan data dari file backup yang dibalas. Semua data yang sekarang akan diganti",
                 restore
             ),
         ]
@@ -111,7 +111,7 @@ async fn run_auto(app: &App, auto: &Auto) -> Result<()> {
     if state.failures == COMPLAIN {
         // Not to the log chat: that may be the very problem.
         let text = Text::new()
-            .title("💾 Backup otomatis gagal terus")
+            .title("💾 Backup otomatis terus gagal")
             .line(explain(&e))
             .hint("Dicoba lagi tiap jam. Periksa chat log dengan logchat.");
         app.notify(&View::new(text)).await?;
@@ -165,7 +165,7 @@ fn archive(app: &App) -> Result<Archive> {
 /// For `.status`: whether it is on, failures in a row, and a description.
 pub fn summary(app: &App) -> (bool, u32, String) {
     let Some(auto) = app.store.get::<Auto>(NS, "auto") else {
-        return (false, 0, "mati, nyalakan dengan backup auto tiap hari 03:00".into());
+        return (false, 0, "mati".into());
     };
     let state: State = app.store.get(NS, "state").unwrap_or_default();
     let now = app.now();
@@ -183,9 +183,9 @@ async fn automatic(c: &Ctx, args: &str) -> Result<()> {
             let args = if args == "on" { "tiap hari 03:00" } else { args };
             let (When { at, every }, rest) = when::parse(args, &c.app.now())?;
             let every = every.filter(|_| rest.is_empty());
-            let every = every.context("contoh: backup auto tiap hari 03:00, atau tiap 12h")?;
+            let every = every.context("jadwalnya tidak dikenali. Contoh: `.backup auto tiap hari 03:00`, atau `.backup auto tiap 12h`")?;
             if matches!(every, Every::Secs(n) if n < 3600) {
-                bail!("paling sering tiap 1h");
+                bail!("backup paling sering tiap 1h");
             }
             c.app.store.set(NS, "auto", &Auto { at, every })?;
         }
@@ -223,9 +223,11 @@ async fn restore(c: &Ctx) -> Result<()> {
     let m = c.need_reply().await?;
     // A backup also decides who is a sudo user, so a file made by someone else is not accepted.
     if !c.app.is_mine(&m) || m.forward_header().is_some() || m.via_bot_id().is_some() {
-        bail!("file backup harus kiriman kamu sendiri, bukan forward");
+        bail!("file backup harus kiriman kamu sendiri, bukan pesan terusan");
     }
-    let Some(Media::Document(doc)) = m.media() else { bail!("reply ke file backup") };
+    let Some(Media::Document(doc)) = m.media() else {
+        bail!("balas pesan yang berisi file backup")
+    };
     if doc.size().is_none_or(|s| s > MAX) {
         bail!("file terlalu besar");
     }
@@ -246,7 +248,7 @@ async fn restore(c: &Ctx) -> Result<()> {
             Err(e) => failed.push(format!("{name}: {e:#}")),
         }
     }
-    let mut out = format!("✅ Data dipulihkan, {done} script dipasang");
+    let mut out = format!("✅ Data dipulihkan, {done} skrip dipasang");
     for f in failed {
         out += &format!("\n⚠️ {}", crate::util::esc(&f));
     }

@@ -80,7 +80,7 @@ pub fn static_sticker(bytes: &[u8]) -> Result<Sticker> {
             return Ok(Sticker { bytes: out, width, height });
         }
     }
-    bail!("gambar terlalu rumit untuk sticker")
+    bail!("gambar terlalu rumit untuk stiker")
 }
 
 pub fn to_png(bytes: &[u8]) -> Result<Vec<u8>> {

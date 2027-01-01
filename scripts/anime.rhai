@@ -1,20 +1,29 @@
-//! Cari anime: .anime frieren
+//! Cari info anime, misalnya `.anime frieren`
 //! internet: api.jikan.moe
 fn run(ctx) {
-    if ctx.args == "" { throw "tulis judulnya"; }
+    if ctx.args == "" { throw "judulnya belum ditulis. Contoh: `.anime frieren`"; }
     let r = http_json("https://api.jikan.moe/v4/anime", #{ q: ctx.args, limit: 1, sfw: "true" });
-    if r.data.is_empty() { throw "anime itu tidak ditemukan"; }
-    let a = r.data[0];
+    let found = r.data ?? [];
+    if found.is_empty() { throw `tidak ada anime berjudul "${ctx.args}"`; }
+    let a = found[0];
     let out = `<b><a href="${esc(a.url)}">${esc(a.title)}</a></b>`;
-    if a.title_english != () && a.title_english != a.title { out += "\n" + `${esc(a.title_english)}`; }
+    if (a.title_english ?? a.title) != a.title { out += "\n" + `${esc(a.title_english)}`; }
     let genres = "";
-    for g in a.genres { genres += if genres == "" { g.name } else { ", " + g.name }; }
-    out += "\n\n" + `Jenis: ${esc(a.type ?? "?")}, ${a.episodes ?? "?"} episode
-Status: ${esc(a.status ?? "?")}`;
-    out += "\n" + `Skor: ${a.score ?? "-"}
-Tahun: ${a.year ?? "-"}
-Genre: ${esc(genres)}`;
-    if a.synopsis != () {
+    for g in a.genres ?? [] { genres += if genres == "" { g.name } else { ", " + g.name }; }
+    let status = switch a.status {
+        "Finished Airing" => "Tamat",
+        "Currently Airing" => "Sedang tayang",
+        "Not yet aired" => "Belum tayang",
+        _ => a.status ?? "Tidak diketahui"
+    };
+    out += "\n";
+    if a.type != () { out += "\n" + `Jenis: ${esc(a.type)}`; }
+    if a.episodes != () { out += "\n" + `Episode: ${a.episodes}`; }
+    out += "\n" + `Status: ${esc(status)}`;
+    if a.score != () { out += "\n" + `Skor: ${a.score}`; }
+    if a.year != () { out += "\n" + `Tahun: ${a.year}`; }
+    if genres != "" { out += "\n" + `Genre: ${esc(genres)}`; }
+    if (a.synopsis ?? "") != "" {
         let s = a.synopsis;
         if s.len() > 500 { s = s.sub_string(0, 500) + "…"; }
         out += "\n\n" + `${esc(s)}`;

@@ -1,4 +1,4 @@
-//! Ubah gaya huruf: .font [gaya] <teks>, atau reply. Tanpa gaya: contoh semuanya
+//! Ubah gaya huruf, misalnya `.font tebal halo`. Tanpa nama gaya, contoh semuanya ditampilkan
 fn style(text, upper, lower, digit) {
     let out = "";
     for c in text.chars() {
@@ -18,21 +18,18 @@ fn run(ctx) {
         ["sambung", 0x1D4D0, 0x1D4EA, 0], ["gotik", 0x1D56C, 0x1D586, 0],
         ["bulat", 0x24B6, 0x24D0, 0], ["lebar", 0xFF21, 0xFF41, 0xFF10],
     ];
-    let words = ctx.args.split(" ");
-    let first = if words.is_empty() { "" } else { words[0].to_lower() };
+    let words = ctx.args.split_first();
     for s in styles {
-        if s[0] != first { continue; }
-        let text = ctx.args.sub_string(first.len());
-        text.trim();
-        if text == "" { text = ctx.reply; }
-        if text == "" { throw "tulis teksnya, atau reply ke sebuah pesan"; }
+        if s[0] != words[0].to_lower() { continue; }
+        let text = if words[1] != "" { words[1] } else { ctx.reply };
+        if text == "" { throw "teksnya belum ada. Tulis setelah nama gayanya, atau balas sebuah pesan"; }
         return style(text, s[1], s[2], s[3]);
     }
     let text = if ctx.args != "" { ctx.args } else if ctx.reply != "" { ctx.reply } else { "Ferrobot 123" };
     let out = "";
     for s in styles {
-        out += `<b>${s[0]}</b>: ${esc(style(text, s[1], s[2], s[3]))}
-`;
+        if out != "" { out += "\n"; }
+        out += `<b>${s[0]}</b>: ${esc(style(text, s[1], s[2], s[3]))}`;
     }
     #{ html: out }
 }

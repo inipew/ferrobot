@@ -30,7 +30,7 @@ impl Plugin for Ocr {
             Owner,
             ["ocr"],
             "[bahasa]",
-            "Ambil teks dari foto, gambar atau sticker yang di-reply. Default Indonesia dan Inggris; lainnya misalnya: ocr jpn, ocr ara+eng",
+            "Baca teks di foto, gambar, atau stiker yang dibalas. Bahasa bawaannya Indonesia dan Inggris. Untuk bahasa lain, tulis kodenya, misalnya `.ocr jpn` atau `.ocr ara+eng`",
             ocr
         )]
     }
@@ -82,7 +82,7 @@ async fn ocr(c: &Ctx) -> Result<()> {
         list.lines().skip(1).map(str::trim).filter(|l| !l.is_empty() && *l != "osd").collect();
     let languages = choose(&c.args.to_lowercase(), &installed)?;
 
-    c.say("🔎 Membaca teks…").await?;
+    c.progress("🔎 Membaca teks…").await;
     let (bytes, _) = picture(c, &r).await?;
     let png = tokio::task::spawn_blocking(move || prepare(&bytes)).await??;
     let dir = Scratch::new(c)?;

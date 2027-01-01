@@ -27,7 +27,9 @@ pub async fn run(p: &mut Command, limit: Duration) -> Result<Output> {
 pub fn explain(program: &Path, e: Error) -> anyhow::Error {
     let name = program.file_name().unwrap_or_default().to_string_lossy();
     match e.kind() {
-        ErrorKind::NotFound => anyhow!("{name} belum terpasang di mesin bot, coba deps pasang"),
+        ErrorKind::NotFound => {
+            anyhow!("{name} belum terpasang di mesin bot. Pasang dengan `.deps pasang`")
+        }
         ErrorKind::TimedOut => anyhow!("{name} terlalu lama"),
         _ => anyhow!(e).context(format!("{name} tidak bisa dijalankan")),
     }

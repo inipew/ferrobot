@@ -53,7 +53,7 @@ impl Plugin for Deps {
             Owner,
             ["deps"],
             "[pasang | auto on | auto off]",
-            "Program pendukung: ffmpeg, yt-dlp, Deno, tesseract, Poppler dan espeak-ng. pasang: pasang yang belum ada. auto: periksa dan pasang sendiri sekali sehari (default on)",
+            "Periksa program pendukung: ffmpeg, yt-dlp, Deno, tesseract, Poppler, dan espeak-ng. Dengan pasang, yang belum ada dipasang. Dengan auto on (bawaan), semuanya diperiksa dan dipasang sendiri sekali sehari",
             deps
         )]
     }
@@ -138,7 +138,7 @@ impl Dep {
     }
     fn purpose(self) -> &'static str {
         match self {
-            Ffmpeg => "video, audio, sticker video",
+            Ffmpeg => "video, audio, stiker video",
             YtDlp => "yt, song",
             Js => "YouTube",
             Tesseract | Indonesian => "ocr",
@@ -508,7 +508,7 @@ async fn fetch(app: &App, a: &Asset, to: &Path, name: &str) -> Result<()> {
     if let Some((free, _)) = disk(&app.config.data_dir)
         && free < a.size * 6
     {
-        bail!("disk hampir penuh: butuh {}, ada {}", fmt_bytes(a.size * 6), fmt_bytes(free));
+        bail!("disk hampir penuh. Perlu {}, tersisa {}", fmt_bytes(a.size * 6), fmt_bytes(free));
     }
     download(app, a, to, MAX_SIZE, name, None).await
 }
@@ -577,7 +577,7 @@ async fn follow(app: &App, s: &System, way: Way, updated: &mut bool) -> Result<(
             .current_dir(&temp.0);
             let out = process::run(&mut tar, MAX_RUN).await?;
             if !out.status.success() {
-                bail!("arsip ffmpeg tidak bisa dibuka, butuh tar dan xz di mesin ini");
+                bail!("arsip ffmpeg tidak bisa dibuka. Pasang dulu tar dan xz di mesin ini");
             }
             for p in ["ffmpeg", "ffprobe"] {
                 place(&dir, &temp.0.join(p), p, "-version").await?;
@@ -639,7 +639,7 @@ async fn install_all(app: &App, auto: bool, say: Option<mpsc::Sender<String>>) -
             match check(app, dep).await {
                 State::Ready(v) => got = Some(v),
                 _ => {
-                    errors.push("sudah dipasang, tapi belum berfungsi".into());
+                    errors.push("sudah dipasang, tetapi belum berfungsi".into());
                     continue;
                 }
             }
@@ -712,7 +712,7 @@ async fn overview(app: &App) -> View {
         text = text.line(line);
     }
     let auto = automatic(app);
-    text = text.blank().switch("Pasang sendiri, dicek sekali sehari", auto);
+    text = text.blank().switch("Otomatis, diperiksa sekali sehari", auto);
     let mut keys = Keyboard::new();
     if lacking {
         text = text.hint(format!("Pasang sekarang dengan {}deps pasang", app.config.prefix));
@@ -725,7 +725,7 @@ async fn overview(app: &App) -> View {
 async fn deps(c: &Ctx) -> Result<()> {
     match c.args.as_str() {
         "" => {
-            c.say("🧰 Memeriksa…").await?;
+            c.progress("🧰 Memeriksa…").await;
             c.show(overview(&c.app).await).await
         }
         "auto on" | "auto off" => {
@@ -733,7 +733,7 @@ async fn deps(c: &Ctx) -> Result<()> {
             c.show(overview(&c.app).await).await
         }
         "pasang" => {
-            c.say("🧰 Memeriksa…").await?;
+            c.progress("🧰 Memeriksa…").await;
             let (tx, mut steps) = mpsc::channel(4);
             // On its own: `.cancel` must not stop a package manager halfway.
             let app = c.app.clone();
@@ -769,7 +769,7 @@ async fn press(p: &Press) -> Result<Answer> {
                 }
             });
             Ok(Answer::View(View::html(
-                "⚙️ Memasang. Bisa beberapa menit, dan hasilnya dikabarkan.",
+                "⚙️ Sedang memasang. Ini bisa makan beberapa menit, nanti dikabari kalau sudah selesai.",
             )))
         }
         to => {

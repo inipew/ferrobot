@@ -250,10 +250,10 @@ impl Plugin for AntiSpam {
         vec![cmd!(
             Owner,
             ["antispam"],
-            "[on [aksi] | off | cek <user> | izinkan <user> | batal <user>]",
-            "Tolak anggota baru yang terdaftar sebagai spammer di LoLs atau CAS. Aksi: ban \
-             (bawaan), kick, mute. cek: periksa satu orang. izinkan: percayai orang yang salah \
-             terdaftar",
+            "[on [aksi] | off | cek <orang> | izinkan <orang> | batal <orang>]",
+            "Tolak anggota baru yang terdaftar sebagai spammer di LoLs atau CAS. Aksinya \
+             ban (bawaan), kick, atau mute. Pakai cek untuk memeriksa satu orang, dan izinkan \
+             untuk orang yang salah terdaftar",
             antispam
         )]
     }
@@ -335,7 +335,7 @@ async fn antispam(c: &Ctx) -> Result<()> {
             // The list is cached for an hour, and the owner may just have become admin.
             c.app.cache.forget_groups().await;
             if !c.app.managed_groups().await?.iter().any(|(g, _)| g.id == c.msg.peer_id()) {
-                bail!("kamu harus admin dengan hak ban di grup ini");
+                bail!("kamu harus menjadi admin dengan hak ban di grup ini");
             }
             let old = c.app.store.get::<Rule>(NS, &key);
             let since = old.map_or_else(|| c.app.now().timestamp().as_second(), |r| r.since);
@@ -344,7 +344,7 @@ async fn antispam(c: &Ctx) -> Result<()> {
         _ => bail!("pilihannya `.antispam on`, `.antispam off`, atau `.antispam cek @user`"),
     }
     let rule = c.app.store.get::<Rule>(NS, &key);
-    let cas = if c.app.config.cas_key.is_some() { "aktif" } else { "butuh cas_key di config.toml" };
+    let cas = if c.app.config.cas_key.is_some() { "aktif" } else { "perlu cas_key di config.toml" };
     let text = Text::new()
         .title("🛡 Antispam")
         .switch("Aktif di grup ini", rule.is_some())
@@ -369,7 +369,7 @@ async fn who(c: &Ctx, rest: &str) -> Result<(PeerRef, String)> {
 async fn look(c: &Ctx, rest: &str) -> Result<()> {
     let (peer, name) = who(c, rest).await?;
     let id = peer.id.bare_id().context("ID itu tidak dikenali")?;
-    c.say("🛡 Memeriksa…").await?;
+    c.progress("🛡 Memeriksa…").await;
     let (lols, cas) = ask(&c.app, id).await;
     let say = |a: &Answer| match a {
         Ok(Some(by)) => format!("🚫 terdaftar, {by}"),
@@ -378,7 +378,7 @@ async fn look(c: &Ctx, rest: &str) -> Result<()> {
     };
     let mut out = format!("🛡 {} (<code>{id}</code>)", mention(peer.id, &name));
     out += &format!("\nLoLs: {}", esc(&say(&lols)));
-    let cas = cas.as_ref().map_or("butuh cas_key di config.toml".into(), say);
+    let cas = cas.as_ref().map_or("perlu cas_key di config.toml".into(), say);
     out += &format!("\nCAS: {}", esc(&cas));
     if c.app.store.has(TRUSTED, &peer.id.to_string()) {
         out += "\nKamu sudah mengizinkan orang ini.";

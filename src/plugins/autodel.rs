@@ -34,9 +34,9 @@ impl Plugin for AutoDel {
         vec![cmd!(
             Owner,
             ["autodel"],
-            "[on|off|30s|command]",
-            "Hapus sendiri hasil command kecil dan pesan error. Tulis nama command untuk menambah \
-             atau mengeluarkannya",
+            "[on|off|30s|perintah]",
+            "Hapus hasil perintah kecil dan pesan error secara otomatis setelah beberapa saat. Tulis \
+             nama perintah untuk menambah atau mengeluarkannya",
             autodel
         )]
     }
@@ -67,7 +67,7 @@ async fn autodel(c: &Ctx) -> Result<()> {
         a => {
             let Some(cmd) = c.app.registry.find(a) else {
                 bail!(
-                    "tidak ada command {a}. Contoh: `.autodel on`, `.autodel 30s`, atau `.autodel ping`"
+                    "tidak ada perintah {a}. Contoh: `.autodel on`, `.autodel 30s`, atau `.autodel ping`"
                 );
             };
             let name = cmd.names[0];

@@ -24,12 +24,18 @@ impl Plugin for Notes {
                 Owner,
                 ["save"],
                 "<nama> [teks]",
-                "Simpan teks atau pesan yang di-reply. Bisa memakai {name} {mention} {username} {id} {chat} {tanggal} {jam}, tombol [[Teks | https://...]], dan %%% di antara beberapa variasi. Dengan # Judul atau tabel Markdown, hasilnya pesan rich",
+                "Simpan teks atau pesan yang dibalas. Isian yang tersedia: {name} {mention} {username} {id} {chat} {tanggal} {jam}. Tombol ditulis [[Teks | https://...]], dan beberapa variasi dipisah dengan %%%. Kalau isinya memuat # Judul atau tabel Markdown, hasilnya pesan rich",
                 save
             ),
-            cmd!(Owner, ["get"], "<nama>", "Kirim note; bisa juga dengan #nama", get),
-            cmd!(Owner, ["notes"], "[cari]", "Daftar note", list),
-            cmd!(Owner, ["clear"], "<nama>", "Hapus note", clear),
+            cmd!(
+                Owner,
+                ["get"],
+                "<nama>",
+                "Kirim sebuah note. Bisa juga dengan mengetik #nama",
+                get
+            ),
+            cmd!(Owner, ["notes"], "[cari]", "Tampilkan daftar note", list),
+            cmd!(Owner, ["clear"], "<nama>", "Hapus sebuah note", clear),
         ]
     }
 
@@ -57,11 +63,11 @@ async fn save(c: &Ctx) -> Result<()> {
     let (name, text) = split_first(&c.args);
     let name = name.trim_start_matches('#').to_lowercase();
     if name.is_empty() {
-        bail!("beri nama: save <nama> [teks]");
+        bail!("namanya belum ditulis. Contoh: `.save salam Halo {{name}}`");
     }
     let note = Content::capture(c, text).await?;
     c.app.store.set(NS, &name, &note)?;
-    c.say(format!("💾 Tersimpan, panggil dengan <code>#{}</code>", esc(&name))).await
+    c.say(format!("💾 Tersimpan. Panggil dengan <code>#{}</code>", esc(&name))).await
 }
 
 async fn get(c: &Ctx) -> Result<()> {
@@ -78,7 +84,7 @@ async fn list(c: &Ctx) -> Result<()> {
     let find = c.args.to_lowercase();
     let keys: Vec<_> = c.app.store.keys(NS).into_iter().filter(|k| k.contains(&find)).collect();
     if keys.is_empty() {
-        return c.say("Tidak ada note").await;
+        return c.say("Belum ada note").await;
     }
     let names = keys.iter().map(|k| code(format!("#{k}")));
     c.show(Text::new().title("Notes").items(names)).await

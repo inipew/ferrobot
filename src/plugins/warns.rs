@@ -22,15 +22,21 @@ impl Plugin for Warns {
     }
     fn commands(&self) -> Vec<Command> {
         vec![
-            cmd!(Sudo, ["warn"], "<user> [alasan]", "Beri peringatan", warn),
-            cmd!(Sudo, ["unwarn"], "<user>", "Cabut peringatan terakhir", unwarn),
-            cmd!(Sudo, ["warns"], "<user>", "Lihat peringatan seseorang", warns),
-            cmd!(Sudo, ["resetwarn"], "<user>", "Hapus semua peringatan seseorang", reset),
+            cmd!(
+                Sudo,
+                ["warn"],
+                "<orang> [alasan]",
+                "Beri seseorang peringatan, bisa dengan alasan",
+                warn
+            ),
+            cmd!(Sudo, ["unwarn"], "<orang>", "Cabut peringatan terakhir seseorang", unwarn),
+            cmd!(Sudo, ["warns"], "<orang>", "Tampilkan peringatan seseorang", warns),
+            cmd!(Sudo, ["resetwarn"], "<orang>", "Hapus semua peringatan seseorang", reset),
             cmd!(
                 Owner,
                 ["warnset"],
                 "[limit 3 | aksi mute|kick|ban]",
-                "Atur batas dan tindakan di grup ini",
+                "Atur batas peringatan di grup ini, dan tindakan saat batasnya tercapai",
                 warnset
             ),
         ]
@@ -87,7 +93,7 @@ async fn unwarn(c: &Ctx) -> Result<()> {
     let t = c.other_target().await?;
     let (ns, key) = (ns(c.msg.peer_id()), t.peer.id.to_string());
     let mut l: Vec<String> = c.app.store.get(&ns, &key).unwrap_or_default();
-    l.pop().context("dia tidak punya peringatan")?;
+    l.pop().context("dia belum punya peringatan")?;
     let left = l.len();
     if left == 0 {
         c.app.store.remove(&ns, &key)?;

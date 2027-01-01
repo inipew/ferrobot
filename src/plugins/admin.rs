@@ -42,41 +42,77 @@ impl Plugin for Admin {
     }
     fn commands(&self) -> Vec<Command> {
         vec![
-            cmd!(Sudo, ["ban"], "<user> [durasi] [alasan]", "Ban; durasi seperti 30m, 2h, 7d", ban),
+            cmd!(
+                Sudo,
+                ["ban"],
+                "<orang> [durasi] [alasan]",
+                "Ban seseorang, bisa dengan durasi seperti 30m, 2h, atau 7d",
+                ban
+            ),
             cmd!(
                 Sudo,
                 ["dban"],
                 "[durasi] [alasan]",
-                "Hapus pesan yang di-reply dan ban pengirimnya",
+                "Hapus pesan yang dibalas, lalu ban pengirimnya",
                 dban
             ),
-            cmd!(Sudo, ["unban"], "<user>", "Cabut ban", unban),
-            cmd!(Sudo, ["kick"], "<user>", "Keluarkan, boleh masuk lagi", kick),
-            cmd!(Sudo, ["mute"], "<user> [durasi] [alasan]", "Larang mengirim pesan", mute),
-            cmd!(Sudo, ["unmute"], "<user>", "Izinkan mengirim pesan lagi", unmute),
+            cmd!(Sudo, ["unban"], "<orang>", "Cabut ban seseorang", unban),
+            cmd!(
+                Sudo,
+                ["kick"],
+                "<orang>",
+                "Keluarkan seseorang. Dia masih boleh masuk lagi",
+                kick
+            ),
+            cmd!(
+                Sudo,
+                ["mute"],
+                "<orang> [durasi] [alasan]",
+                "Larang seseorang mengirim pesan",
+                mute
+            ),
+            cmd!(Sudo, ["unmute"], "<orang>", "Izinkan seseorang mengirim pesan lagi", unmute),
             cmd!(
                 Sudo,
                 ["lock"],
                 "[jenis]",
-                "Larang anggota: pesan, media, sticker, link, polling, undang, pin, info, semua",
+                "Larang semua anggota melakukan sesuatu. Pilihannya pesan, media, stiker, link, polling, undang, pin, info, atau semua",
                 lock
             ),
-            cmd!(Sudo, ["unlock"], "<jenis>", "Kebalikan dari lock", unlock),
-            cmd!(Owner, ["zombies"], "[hapus]", "Hitung atau keluarkan akun terhapus", zombies),
-            cmd!(Owner, ["promote"], "<user> [gelar]", "Jadikan admin", promote),
-            cmd!(Owner, ["demote"], "<user>", "Cabut admin", demote),
-            cmd!(Sudo, ["admins"], "", "Daftar admin grup", admins),
-            cmd!(Sudo, ["pin"], "", "Pin pesan yang di-reply", pin),
-            cmd!(Sudo, ["unpin"], "", "Lepas pin pesan yang di-reply", unpin),
-            cmd!(Sudo, ["del"], "", "Hapus pesan yang di-reply", del),
+            cmd!(Sudo, ["unlock"], "<jenis>", "Buka larangan dari `.lock`", unlock),
+            cmd!(
+                Owner,
+                ["zombies"],
+                "[hapus]",
+                "Hitung akun terhapus di grup ini, atau keluarkan semuanya",
+                zombies
+            ),
+            cmd!(
+                Owner,
+                ["promote"],
+                "<orang> [gelar]",
+                "Jadikan seseorang admin, bisa dengan gelar",
+                promote
+            ),
+            cmd!(Owner, ["demote"], "<orang>", "Cabut status admin seseorang", demote),
+            cmd!(Sudo, ["admins"], "", "Tampilkan daftar admin grup", admins),
+            cmd!(Sudo, ["pin"], "", "Sematkan pesan yang dibalas", pin),
+            cmd!(Sudo, ["unpin"], "", "Lepas sematan pesan yang dibalas", unpin),
+            cmd!(Sudo, ["del"], "", "Hapus pesan yang dibalas", del),
             cmd!(
                 Owner,
                 ["purge"],
                 "[yakin]",
-                "Hapus semua pesan dari yang di-reply sampai sini",
+                "Hapus semua pesan, dari yang dibalas sampai yang terbaru",
                 purge
             ),
-            cmd!(Owner, ["purgeme"], "<jumlah>", "Hapus N pesan terakhirmu di chat ini", purgeme),
+            cmd!(
+                Owner,
+                ["purgeme"],
+                "<jumlah>",
+                "Hapus beberapa pesan terakhirmu di chat ini",
+                purgeme
+            ),
         ]
     }
     fn actions(&self) -> Vec<(&'static str, ActionFn)> {
@@ -102,7 +138,7 @@ fn split_duration(rest: &str) -> Result<(Option<Duration>, &str)> {
 
 pub fn need_group(c: &Ctx) -> Result<()> {
     if c.msg.peer_id().kind() == PeerKind::User {
-        bail!("ini hanya untuk grup");
+        bail!("perintah ini hanya untuk grup");
     }
     Ok(())
 }
@@ -153,7 +189,7 @@ async fn unban(c: &Ctx) -> Result<()> {
 }
 
 async fn unmute(c: &Ctx) -> Result<()> {
-    c.say(format!("🔊 {} boleh bicara lagi", lift(c).await?)).await
+    c.say(format!("🔊 {} boleh mengirim pesan lagi", lift(c).await?)).await
 }
 
 async fn dban(c: &Ctx) -> Result<()> {
@@ -194,7 +230,7 @@ const LOCKS: [(&str, Switches); 8] = [
 pub fn set_lock(r: &mut Rights, kind: &str, on: bool) -> bool {
     let mut found = false;
     for (name, get) in LOCKS {
-        if kind == name || kind == "semua" {
+        if kind == name || (kind == "stiker" && name == "sticker") || kind == "semua" {
             get(r).into_iter().for_each(|b| *b = on);
             found = true;
         }
@@ -212,7 +248,7 @@ pub async fn default_rights(app: &App, chat: PeerRef) -> Result<Rights> {
             tl::enums::Chat::Channel(x) => x.default_banned_rights,
             _ => None,
         },
-        _ => bail!("ini hanya untuk grup"),
+        _ => bail!("perintah ini hanya untuk grup"),
     };
     Ok(match raw {
         Some(tl::enums::ChatBannedRights::Rights(r)) => r,
@@ -242,15 +278,15 @@ async fn change_lock(c: &Ctx, on: bool) -> Result<()> {
     let kind = c.args.to_lowercase();
     if !kind.is_empty() || !on {
         if !set_lock(&mut rights, &kind, on) {
-            let all: Vec<_> = LOCKS.iter().map(|(n, _)| *n).collect();
-            bail!("jenis: {}, semua", all.join(", "));
+            let all: Vec<_> = LOCKS.iter().map(|(n, _)| n.replace("sticker", "stiker")).collect();
+            bail!("jenisnya tidak dikenali. Pilihannya {}, atau semua", all.join(", "));
         }
         set_default_rights(&c.app, c.chat().await?, rights.clone()).await?;
     }
     let mut out = String::from("<b>Izin anggota</b>");
     for (name, get) in LOCKS {
         let icon = if get(&mut rights).iter().any(|b| **b) { "🔒" } else { "🔓" };
-        write!(out, "\n{icon} {name}")?;
+        write!(out, "\n{icon} {}", name.replace("sticker", "stiker"))?;
     }
     c.say(out).await
 }
@@ -271,7 +307,7 @@ async fn zombies(c: &Ctx) -> Result<()> {
         _ => bail!("pilihannya `.zombies`, atau `.zombies hapus`"),
     };
     let chat = c.chat().await?;
-    c.say("🧟 Memeriksa anggota…").await?;
+    c.progress("🧟 Memeriksa anggota…").await;
     let mut dead = vec![];
     let mut seen = 0;
     let mut it = c.app.client.iter_participants(chat);
@@ -350,7 +386,7 @@ async fn demote(c: &Ctx) -> Result<()> {
     let t = c.other_target().await?;
     c.app.client.set_admin_rights(c.chat().await?, t.peer).await?;
     c.app.cache.forget_admins(c.msg.peer_id());
-    c.say(format!("⬇️ {} bukan admin lagi", t.link())).await
+    c.say(format!("⬇️ {} tidak lagi menjadi admin", t.link())).await
 }
 
 async fn admins(c: &Ctx) -> Result<()> {
@@ -376,12 +412,12 @@ async fn admins(c: &Ctx) -> Result<()> {
 
 async fn pin(c: &Ctx) -> Result<()> {
     c.need_reply().await?.pin().await?;
-    c.say("📌 Dipin").await
+    c.say("📌 Pesan disematkan").await
 }
 
 async fn unpin(c: &Ctx) -> Result<()> {
     c.need_reply().await?.unpin().await?;
-    c.say("📌 Pin dilepas").await
+    c.say("📌 Sematan dilepas").await
 }
 
 async fn del(c: &Ctx) -> Result<()> {
@@ -411,7 +447,7 @@ async fn purge(c: &Ctx) -> Result<()> {
     let topic = topic_of(&c.msg);
     // A reply can reach into another chat or topic, whose IDs say nothing about where to start.
     if first.peer_id() != c.msg.peer_id() || !removable(&first, topic) {
-        bail!("pesan yang di-reply harus dari topik yang sama");
+        bail!("pesan yang dibalas harus dari topik yang sama");
     }
     let first = first.id();
     let mut ids = vec![];
@@ -424,7 +460,7 @@ async fn purge(c: &Ctx) -> Result<()> {
             ids.push(m.id());
         }
         if ids.len() > MAX_PURGE {
-            bail!("lebih dari {MAX_PURGE} pesan. Reply ke pesan yang lebih dekat");
+            bail!("jumlahnya lebih dari {MAX_PURGE} pesan. Balas pesan yang lebih baru");
         }
     }
     if ids.len() > PURGE_CONFIRM && !sure {
@@ -445,12 +481,12 @@ async fn confirm_purge(c: &Ctx, ids: Vec<i32>) -> Result<()> {
     }
     let text = Text::new()
         .title("⚠️ Hapus banyak pesan")
-        .line(format!("{n} pesan akan dihapus permanen dan tidak bisa dikembalikan."));
+        .line(format!("{n} pesan akan dihapus permanen dan tidak bisa dipulihkan."));
     let again = format!("{}purge yakin", c.app.config.prefix);
     let typed = text
         .clone()
         .blank()
-        .line(raw(format!("Kalau yakin, reply lagi pesan yang sama dengan {}", code(again))));
+        .line(raw(format!("Kalau yakin, balas lagi pesan yang sama dengan {}", code(again))));
     let button = Button::call(format!("🗑 Hapus {n} pesan"), "purge", &key);
     let view = View::new(text.hint("Tombol ini berlaku 5 menit."))
         .keys(Keyboard::new().row([button]).close())
@@ -461,7 +497,7 @@ async fn confirm_purge(c: &Ctx, ids: Vec<i32>) -> Result<()> {
 async fn press_purge(p: &Press) -> Result<Answer> {
     let held = util::lock(&PURGES).remove(&p.arg).filter(|x| x.since.elapsed() < PURGE_WAIT);
     let Some(PendingPurge { chat, ids, .. }) = held else {
-        let text = "⌛ Konfirmasi ini sudah kedaluwarsa. Tidak ada yang dihapus.";
+        let text = "⌛ Konfirmasi ini sudah kedaluwarsa, jadi tidak ada yang dihapus.";
         return Ok(Answer::View(View::html(text)));
     };
     let n = ids.len();
@@ -481,7 +517,9 @@ async fn press_purge(p: &Press) -> Result<Answer> {
             tracing::warn!("{e:#}");
         }
     });
-    Ok(Answer::View(View::html(format!("🧹 Menghapus {n} pesan… Hasilnya dikabarkan."))))
+    Ok(Answer::View(View::html(format!(
+        "🧹 Menghapus {n} pesan… Nanti dikabari kalau sudah selesai."
+    ))))
 }
 
 async fn purgeme(c: &Ctx) -> Result<()> {

@@ -1,7 +1,7 @@
-//! Pura-pura meretas orang yang di-reply. Hanya lelucon, tidak melakukan apa pun
+//! Pura-pura meretas orang yang dibalas. Hanya lelucon, tidak melakukan apa pun
 fn run(ctx) {
-    let who = if ctx.reply_name != "" { ctx.reply_name } else if ctx.args != "" { ctx.args } else { "tetangga" };
-    let steps = ["Mencari sandi Wi-Fi", "Menebak PIN: 1234", "Membuka folder rahasia", "Menemukan 4.812 meme",
+    let who = if ctx.reply_name != "" { ctx.reply_name } else if ctx.args != "" { ctx.args } else { "Tetangga" };
+    let steps = ["Mencari kata sandi Wi-Fi", "Menebak PIN: 1234", "Membuka folder rahasia", "Menemukan 4.812 meme",
         "Mengunduh riwayat pencarian", "Menghapus jejak"];
     let n = 0;
     for s in steps {
@@ -9,12 +9,12 @@ fn run(ctx) {
         let done = n * 100 / steps.len();
         let bar = "";
         for i in 0..10 { bar += if i * 10 < done { "▰" } else { "▱" }; }
+        // Edits wait for each other, so there is no need to sleep.
         edit(`💻 ${s}…
 ${bar} ${done}%`);
-        sleep(600);
     }
     `✅ ${who} berhasil "diretas".
-Hasil: ternyata dia masih utang gorengan.
+Hasilnya: ternyata dia masih punya utang gorengan.
 
-(cuma bercanda)`
+(Cuma bercanda.)`
 }

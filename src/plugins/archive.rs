@@ -36,14 +36,14 @@ impl Plugin for Archives {
                 Owner,
                 ["zip"],
                 "[nama]",
-                "Jadikan file yang di-reply ZIP; dari sebuah album, semuanya. Tanpa reply: zip <path> untuk file atau folder di mesin bot",
+                "Kemas file yang dibalas menjadi ZIP. Kalau file itu bagian dari album, semuanya ikut. Untuk file atau folder di mesin bot, tulis path-nya",
                 pack
             ),
             cmd!(
                 Owner,
                 ["unzip"],
                 "[kirim] [sandi]",
-                "Ekstrak ZIP yang di-reply ke folder downloads. Dengan kirim: isinya dikirim ke chat, paling banyak 10 file",
+                "Ekstrak ZIP yang dibalas ke folder downloads. Tambahkan kata kirim supaya isinya dikirim ke chat, paling banyak 10 file",
                 unpack
             ),
         ]
@@ -68,7 +68,7 @@ fn collect(app: &App, path: &Path) -> Result<Vec<(PathBuf, String)>> {
     }
     if path.is_file() {
         if is_secret(app, &path) {
-            bail!("file itu tidak boleh dikirim: isinya akses penuh ke akunmu");
+            bail!("file itu tidak boleh dikirim, karena bisa dipakai untuk masuk ke akunmu");
         }
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         return Ok(vec![(path, name)]);
@@ -132,7 +132,9 @@ async fn pack(c: &Ctx) -> Result<()> {
             let first = files.first().context("pesan itu tidak punya file")?.1.clone();
             (files, first)
         }
-        None if c.args.is_empty() => bail!("reply ke sebuah file, atau tulis path-nya"),
+        None if c.args.is_empty() => {
+            bail!("filenya belum jelas. Balas sebuah file, atau tulis path-nya")
+        }
         None => {
             let (app, path) = (c.app.clone(), PathBuf::from(&c.args));
             let name = path.canonicalize().ok();
@@ -152,7 +154,7 @@ async fn pack(c: &Ctx) -> Result<()> {
         false => Path::new(&name).file_stem().unwrap_or_default().to_string_lossy().into_owned(),
     };
     let name = format!("{stem}.zip");
-    c.say(format!("🗜 Membuat <code>{}</code>…", esc(&name))).await?;
+    c.progress(format!("🗜 Membuat <code>{}</code>…", esc(&name))).await;
     let out = dir.0.join("hasil.zip");
     let to = out.clone();
     let n = files.len();
@@ -164,12 +166,12 @@ async fn pack(c: &Ctx) -> Result<()> {
 
 fn explain(e: ZipError) -> anyhow::Error {
     match e {
-        ZipError::InvalidPassword => anyhow!("sandinya salah"),
+        ZipError::InvalidPassword => anyhow!("kata sandinya salah"),
         ZipError::UnsupportedArchive(m) if m == ZipError::PASSWORD_REQUIRED => {
-            anyhow!("ZIP itu bersandi: unzip <sandi>")
+            anyhow!("ZIP itu memakai kata sandi. Contoh: `.unzip sandinya`")
         }
         ZipError::UnsupportedArchive(m) => anyhow!("jenis ZIP itu tidak didukung: {m}"),
-        ZipError::InvalidArchive(_) => anyhow!("itu bukan file ZIP, atau rusak"),
+        ZipError::InvalidArchive(_) => anyhow!("itu bukan file ZIP, atau filenya rusak"),
         other => other.into(),
     }
 }
@@ -205,7 +207,7 @@ pub fn extract<R: Read + Seek>(
         let mut file = File::create_new(&path).with_context(|| name.display().to_string())?;
         // Reading fails for a wrong password too, when the checksum does not match.
         let n = std::io::copy(&mut (&mut entry).take(left + 1), &mut file)
-            .with_context(|| format!("{} rusak, atau sandinya salah", name.display()))?;
+            .with_context(|| format!("{} rusak, atau kata sandinya salah", name.display()))?;
         file.flush()?;
         if n > left {
             bail!("isinya terlalu besar, maksimal {}", fmt_bytes(max));
@@ -226,8 +228,10 @@ async fn unpack(c: &Ctx) -> Result<()> {
     };
     let r = c.need_reply().await?;
     may_save(&c.app, &r)?;
-    let Some(media @ Media::Document(_)) = r.media() else { bail!("reply ke file ZIP") };
-    let (name, size) = describe(&media, r.id()).context("reply ke file ZIP")?;
+    let Some(media @ Media::Document(_)) = r.media() else {
+        bail!("balas pesan yang berisi file ZIP")
+    };
+    let (name, size) = describe(&media, r.id()).context("balas pesan yang berisi file ZIP")?;
     if size.is_some_and(|s| s > MAX_TOTAL) {
         bail!("file itu terlalu besar, maksimal {}", fmt_bytes(MAX_TOTAL));
     }
@@ -238,7 +242,7 @@ async fn unpack(c: &Ctx) -> Result<()> {
     // Next to its final place, which may be on another disk than the rest of the data.
     let out = Scratch::inside(&downloads)?;
     save(c, &media, &input, &name, size).await?;
-    c.say(format!("📦 Mengekstrak <code>{}</code>…", esc(&name))).await?;
+    c.progress(format!("📦 Mengekstrak <code>{}</code>…", esc(&name))).await;
     let to = out.0.clone();
     let files = tokio::task::spawn_blocking(move || {
         let password = Some(password.as_str()).filter(|p| !p.is_empty());
@@ -249,7 +253,7 @@ async fn unpack(c: &Ctx) -> Result<()> {
     if send {
         if files.len() > MAX_SENT {
             bail!(
-                "isinya {} file, terlalu banyak untuk dikirim. Pakai unzip tanpa kirim",
+                "isinya {} file, terlalu banyak untuk dikirim. Pakai `.unzip` tanpa kata kirim",
                 files.len()
             );
         }
@@ -337,7 +341,7 @@ mod tests {
             z.write_all(b"isi").unwrap();
         });
         let run = |n: &str, p| extract(locked.clone(), &sub(n), p, 1000).map_err(|e| e.to_string());
-        assert!(run("b", None).unwrap_err().contains("bersandi"));
+        assert!(run("b", None).unwrap_err().contains("kata sandi"));
         assert!(run("c", Some("salah")).unwrap_err().contains("salah"));
         assert_eq!(run("d", Some("kunci")).unwrap().len(), 1);
         assert!(extract(Cursor::new(b"bukan zip".to_vec()), d.path(), None, 9).is_err());

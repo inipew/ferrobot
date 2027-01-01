@@ -1,11 +1,11 @@
 //! A tiny Telegram server for tests: real MTProto encryption over a local socket, with just the
 //! API methods the bot uses. The session starts with a shared key, which skips the key exchange.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::Read;
 use std::net::SocketAddrV4;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use grammers_client::{Client, SenderPool, tl};
 use grammers_crypto::{AuthKey, aes};
@@ -112,6 +112,10 @@ pub struct World {
     pub rich: Vec<(&'static str, tl::types::RichMessage)>,
     /// Refuses rich messages, as an account without Premium or a picky server would.
     pub no_rich: bool,
+    /// How long every answer takes, as over a real network.
+    pub lag: Duration,
+    /// When each request came, what it was, and whether the helper bot sent it.
+    pub calls: Vec<(Instant, String, bool)>,
     /// Refuses to turn a rich message into a normal one.
     pub stay_rich: bool,
     /// Complete content of rich messages that were delivered in part.
@@ -1197,14 +1201,20 @@ async fn serve(
     let (mut session, mut seq, mut count) = ([0u8; 8], 0i32, 0i64);
     let mut inbox = vec![];
     let mut chunk = [0u8; 65536];
+    let mut late = VecDeque::<(Instant, Vec<u8>)>::new();
     loop {
         let mut outgoing = vec![];
+        let next = late.front().map_or_else(Instant::now, |l| l.0);
         tokio::select! {
             n = rx.read(&mut chunk) => match n {
                 Ok(n @ 1..) => inbox.extend_from_slice(&chunk[..n]),
                 _ => return,
             },
-            Some(p) = pushes.recv() => outgoing.push(p),
+            Some(p) = pushes.recv() => {
+                let at = Instant::now() + world.lock().unwrap().lag;
+                late.push_back((at, p));
+            }
+            _ = tokio::time::sleep_until(next.into()), if !late.is_empty() => {}
         }
         while inbox.len() >= 4 {
             let len = u32::from_le_bytes(inbox[..4].try_into().unwrap()) as usize;
@@ -1229,7 +1239,11 @@ async fn serve(
                 }
                 let mut r = 0xf35c6d01u32.to_le_bytes().to_vec();
                 r.extend(id.to_le_bytes());
-                match world.lock().unwrap().answer(&body, id, bot) {
+                let mut w = world.lock().unwrap();
+                let name = tl::name_for_id(kind).to_string();
+                w.calls.push((Instant::now(), name, bot));
+                let at = Instant::now() + w.lag;
+                match w.answer(&body, id, bot) {
                     Err(LATER) => continue,
                     Ok(b) => r.extend(b),
                     Err(name) => {
@@ -1238,8 +1252,11 @@ async fn serve(
                         r.extend(name.to_string().to_bytes());
                     }
                 }
-                outgoing.push(r);
+                late.push_back((at, r));
             }
+        }
+        while late.front().is_some_and(|l| l.0 <= Instant::now()) {
+            outgoing.extend(late.pop_front().map(|l| l.1));
         }
         for body in outgoing {
             count += 1;

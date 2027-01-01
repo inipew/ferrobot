@@ -1,14 +1,25 @@
-//! Kalender bulan ini, atau .kalender 2 2027
+//! Tampilkan kalender bulan ini, atau bulan lain, misalnya `.kalender 2 2027`
 fn run(ctx) {
     let month = parse_int(date("%m"));
     let year = parse_int(date("%Y"));
     let today = parse_int(date("%d"));
-    let args = if ctx.args == "" { [] } else { ctx.args.split() };
-    if args.len() > 0 { month = parse_int(args[0]); today = 0; }
-    if args.len() > 1 { year = parse_int(args[1]); }
-    if month < 1 || month > 12 || year < 1600 || year > 9999 { throw "contoh: kalender 2 2027"; }
     let names = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus",
         "September", "Oktober", "November", "Desember"];
+    let now = [month, year];
+    let args = if ctx.args == "" { [] } else { ctx.args.split() };
+    if args.len() > 0 {
+        month = number(args[0]) ?? 0;
+        // By name, also shortened: "feb".
+        let wanted = args[0].to_lower();
+        if wanted.len() >= 3 {
+            for i in 0..12 { if names[i].to_lower().starts_with(wanted) { month = i + 1; } }
+        }
+    }
+    if args.len() > 1 { year = number(args[1]) ?? 0; }
+    if args.len() > 2 || month < 1 || month > 12 || year < 1600 || year > 9999 {
+        throw "bulannya tidak dikenali. Contoh: `.kalender 2 2027`, atau `.kalender februari`";
+    }
+    if [month, year] != now { today = 0; }
     let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
     let days = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
     // Sakamoto's method; Monday first.

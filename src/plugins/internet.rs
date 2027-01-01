@@ -30,28 +30,28 @@ impl Plugin for Internet {
                 Sudo,
                 ["cuaca", "weather"],
                 "<kota>",
-                "Cuaca sekarang dan tiga hari ke depan",
+                "Tampilkan cuaca sekarang dan tiga hari ke depan",
                 weather
             ),
             cmd!(
                 Sudo,
                 ["wiki"],
                 "[bahasa] <judul>",
-                "Ringkasan artikel Wikipedia, misalnya: wiki en rust",
+                "Tampilkan ringkasan artikel Wikipedia. Untuk bahasa lain, tulis kodenya dulu, misalnya `.wiki en rust`",
                 wiki
             ),
             cmd!(
                 Sudo,
                 ["kurs"],
                 "[jumlah] <dari> [ke]",
-                "Konversi mata uang, misalnya: kurs 100 usd idr",
+                "Ubah nilai uang ke mata uang lain, misalnya `.kurs 100 usd idr`",
                 currency
             ),
             cmd!(
                 Owner,
                 ["paste"],
                 "[teks]",
-                "Unggah teks atau file teks yang di-reply ke paste.rs. Siapa pun yang punya link bisa membacanya",
+                "Unggah teks atau file teks yang dibalas ke paste.rs. Siapa pun yang punya link-nya bisa membacanya",
                 paste
             ),
             cmd!(
@@ -90,8 +90,10 @@ async fn weather(c: &Ctx) -> Result<()> {
     let web = &c.app.web;
     let query = [("name", c.args.as_str()), ("count", "1"), ("language", "id")];
     let found = web.json("https://geocoding-api.open-meteo.com/v1/search", &query).await?;
-    let place = found["results"].get(0).with_context(|| format!("tidak menemukan {}", c.args))?;
-    let coordinate = |k: &str| place[k].as_f64().map(|n| n.to_string()).context("jawaban aneh");
+    let place =
+        found["results"].get(0).with_context(|| format!("tidak ada tempat bernama {}", c.args))?;
+    let coordinate =
+        |k: &str| place[k].as_f64().map(|n| n.to_string()).context("jawaban server tidak dikenali");
     let (lat, lon) = (coordinate("latitude")?, coordinate("longitude")?);
     let query = [
         ("latitude", lat.as_str()),
@@ -259,7 +261,7 @@ async fn paste(c: &Ctx) -> Result<()> {
         _ => c.args.clone(),
     };
     if text.trim().is_empty() {
-        bail!("tulis teksnya, atau reply ke teks atau file teks");
+        bail!("teksnya belum ada. Tulis setelah perintahnya, atau balas pesan atau file teks");
     }
     let (status, url) = c.app.web.post_text("https://paste.rs/", text).await?;
     if !url.starts_with("https://") {

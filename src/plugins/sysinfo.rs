@@ -20,7 +20,7 @@ use crate::util::{fmt_bytes, fmt_duration};
 use crate::{action, cmd, process};
 
 /// How long CPU and network are watched.
-const SAMPLE: Duration = Duration::from_millis(700);
+const SAMPLE: Duration = Duration::from_millis(300);
 const GETPROP: &str = "/system/bin/getprop";
 const TOP: usize = 8;
 
@@ -35,7 +35,7 @@ impl Plugin for SysInfo {
             Owner,
             ["sysinfo", "sys"],
             "[proses]",
-            "Info mesin: perangkat, CPU, suhu, RAM, disk, baterai, jaringan, atau proses terberat",
+            "Tampilkan info mesin: perangkat, CPU, suhu, RAM, disk, baterai, dan jaringan. Tambahkan kata proses untuk melihat proses terberat",
             sysinfo
         )]
     }

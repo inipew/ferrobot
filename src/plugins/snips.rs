@@ -56,11 +56,11 @@ impl Plugin for Snips {
                 Owner,
                 ["snip"],
                 "<nama> <teks>",
-                "Simpan potongan teks; tulis $nama di pesan mana pun dan teksnya disisipkan. Bisa dari reply",
+                "Simpan potongan teks. Setelah itu, tulis $nama di pesan mana pun, dan teksnya disisipkan. Isinya bisa diambil dari pesan yang dibalas",
                 snip
             ),
-            cmd!(Owner, ["snips"], "", "Daftar potongan teks", snips),
-            cmd!(Owner, ["unsnip"], "<nama>", "Hapus potongan teks", unsnip),
+            cmd!(Owner, ["snips"], "", "Tampilkan daftar potongan teks", snips),
+            cmd!(Owner, ["unsnip"], "<nama>", "Hapus sebuah potongan teks", unsnip),
         ]
     }
 
@@ -91,7 +91,7 @@ async fn snip(c: &Ctx) -> Result<()> {
     let (name, text) = split_first(&c.args);
     let name = clean(name);
     if name.is_empty() || !name.chars().all(is_name) {
-        bail!("nama hanya boleh huruf, angka dan _");
+        bail!("nama hanya boleh huruf, angka, dan _");
     }
     let html = match c.reply().await? {
         Some(r) if text.is_empty() => html_of(&r),
@@ -99,11 +99,12 @@ async fn snip(c: &Ctx) -> Result<()> {
     };
     if html.is_empty() {
         bail!(
-            "isinya belum ada. Contoh: `.snip rek 123-456`, atau reply ke pesan teks dengan `.snip rek`"
+            "isinya belum ada. Contoh: `.snip rek 123-456`, atau balas pesan teks dengan `.snip rek`"
         );
     }
     c.app.store.set(NS, &name, &html)?;
-    c.say(format!("✂️ Tersimpan, tulis <code>${}</code> di pesanmu", esc(&name))).await
+    c.say(format!("✂️ Tersimpan. Tulis <code>${}</code> di pesanmu untuk memakainya", esc(&name)))
+        .await
 }
 
 async fn snips(c: &Ctx) -> Result<()> {
@@ -111,13 +112,14 @@ async fn snips(c: &Ctx) -> Result<()> {
     if names.is_empty() {
         return c.say("Belum ada potongan teks").await;
     }
-    c.show(Text::new().title("✂️ Snips").items(names.iter().map(|n| code(format!("${n}"))))).await
+    c.show(Text::new().title("✂️ Potongan teks").items(names.iter().map(|n| code(format!("${n}")))))
+        .await
 }
 
 async fn unsnip(c: &Ctx) -> Result<()> {
     let name = clean(&c.args);
     if !c.app.store.remove(NS, &name)? {
-        bail!("tidak ada snip bernama {name}");
+        bail!("tidak ada potongan teks bernama {name}");
     }
     c.say(format!("🗑 <code>${}</code> dihapus", esc(&name))).await
 }

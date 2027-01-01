@@ -28,7 +28,7 @@ impl Plugin for Tts {
             Owner,
             ["tts", "ucapkan"],
             "[-en] [-cowok] <teks>",
-            "Jadikan teks atau pesan yang di-reply pesan suara. Bahasa: -id (default), -en, -jv, -su, -ms, -ar, -ja, -ko, -zh. Suara: -cewek (default) atau -cowok",
+            "Ubah teks atau pesan yang dibalas menjadi pesan suara. Pilihan bahasanya -id (bawaan), -en, -jv, -su, -ms, -ar, -ja, -ko, dan -zh. Pilihan suaranya -cewek (bawaan) dan -cowok",
             tts
         )]
     }
@@ -126,12 +126,12 @@ async fn tts(c: &Ctx) -> Result<()> {
         t => t.to_string(),
     };
     if text.trim().is_empty() {
-        bail!("tulis teksnya, atau reply ke sebuah pesan");
+        bail!("teksnya belum ada. Tulis setelah perintahnya, atau balas sebuah pesan");
     }
     if text.chars().count() > MAX_CHARS {
         bail!("teks terlalu panjang, maksimal {MAX_CHARS} huruf");
     }
-    c.say("🗣 Membuat suara…").await?;
+    c.progress("🗣 Membuat suara…").await;
     let dir = Scratch::new(c)?;
     tokio::fs::write(dir.0.join("teks.txt"), &text).await?;
     let config = &c.app.config;
@@ -144,7 +144,7 @@ async fn tts(c: &Ctx) -> Result<()> {
             return send_voice(c, &dir.0, &dir.0.join(out)).await;
         }
     }
-    bail!("belum ada pembuat suara di mesin bot, coba deps pasang")
+    bail!("belum ada pembuat suara di mesin bot. Pasang dengan `.deps pasang`")
 }
 
 #[cfg(test)]

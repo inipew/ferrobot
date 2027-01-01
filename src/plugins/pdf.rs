@@ -41,7 +41,7 @@ impl Plugin for Pdf {
             Owner,
             ["pdf"],
             "[teks | foto | ambil | gabung]",
-            "Reply foto atau album: jadikan PDF. Reply PDF: pdf untuk info, pdf teks [2-5], pdf foto [1-3], pdf ambil 2-5,8. pdf gabung: reply ke PDF pertama, semua PDF dari situ sampai sekarang disatukan",
+            "Balas foto atau album untuk menjadikannya PDF. Balas sebuah PDF untuk melihat infonya, atau tambahkan teks 2-5, foto 1-3, atau ambil 2-5,8 untuk mengambil halaman tertentu. Untuk menyatukan beberapa PDF, balas yang pertama dengan `.pdf gabung`",
             pdf
         )]
     }
@@ -56,7 +56,7 @@ fn pages(s: &str, count: usize, max: usize) -> Result<Vec<usize>> {
             .parse::<usize>()
             .ok()
             .zip(b.parse::<usize>().ok())
-            .context("contoh halaman: 2-5,8")?;
+            .context("halamannya tidak dikenali. Contoh: `.pdf ambil 2-5,8`")?;
         if a < 1 || a > b || b > count {
             bail!("halaman {part} tidak ada, PDF ini punya {count} halaman");
         }
@@ -74,7 +74,7 @@ async fn run(dir: &Path, program: &str, args: &[&str]) -> Result<String> {
     if !out.status.success() {
         let errors = String::from_utf8_lossy(&out.stderr);
         if errors.contains("Incorrect password") {
-            bail!("PDF itu bersandi");
+            bail!("PDF itu memakai kata sandi");
         }
         bail!("PDF itu rusak atau tidak bisa dibaca");
     }
@@ -92,7 +92,7 @@ fn pdf_of(m: &Message) -> Option<(Media, String, Option<u64>)> {
 
 async fn fetch(c: &Ctx, m: &Message, to: &Path) -> Result<String> {
     may_save(&c.app, m)?;
-    let (media, name, size) = pdf_of(m).context("reply ke file PDF")?;
+    let (media, name, size) = pdf_of(m).context("balas pesan yang berisi file PDF")?;
     if size.is_none_or(|s| s > MAX_INPUT) {
         bail!("{name} terlalu besar, maksimal {}", fmt_bytes(MAX_INPUT));
     }
@@ -119,7 +119,7 @@ async fn pdf(c: &Ctx) -> Result<()> {
     }
     if pdf_of(&r).is_none() {
         return match what {
-            "teks" | "foto" | "ambil" => bail!("reply ke file PDF"),
+            "teks" | "foto" | "ambil" => bail!("balas pesan yang berisi file PDF"),
             _ => from_pictures(c, r).await,
         };
     }
@@ -144,7 +144,7 @@ async fn pdf(c: &Ctx) -> Result<()> {
             if let (Some(a), Some(b)) = (list.first(), list.last()) {
                 (from, to) = (*a, *b);
                 if !list.iter().copied().eq(from..=to) {
-                    bail!("untuk teks, tulis satu rentang seperti 2-5");
+                    bail!("untuk teks, tulis satu rentang saja. Contoh: `.pdf teks 2-5`");
                 }
             }
             let (from, to) = (from.to_string(), to.to_string());
@@ -152,12 +152,12 @@ async fn pdf(c: &Ctx) -> Result<()> {
             run(&dir.0, "pdftotext", &args).await?;
             let out = dir.0.join("out.txt");
             if tokio::fs::metadata(&out).await?.len() > MAX_TEXT {
-                bail!("teksnya terlalu panjang, tulis halamannya: pdf teks 1-20");
+                bail!("teksnya terlalu panjang. Ambil sebagian dulu. Contoh: `.pdf teks 1-20`");
             }
             let text = String::from_utf8_lossy(&tokio::fs::read(&out).await?).into_owned();
             if text.trim().is_empty() {
                 bail!(
-                    "tidak ada teks di situ, mungkin hasil scan. Coba pdf foto, lalu ocr di gambarnya"
+                    "tidak ada teks di situ, mungkin karena hasil pindaian. Coba `.pdf foto`, lalu balas gambarnya dengan `.ocr`"
                 );
             }
             c.say(esc(text.trim())).await
@@ -191,7 +191,7 @@ async fn pdf(c: &Ctx) -> Result<()> {
         "ambil" => {
             let list = pages(rest, count, MAX_PAGES)?;
             if list.is_empty() {
-                bail!("halaman berapa? Contoh: pdf ambil 2-5,8");
+                bail!("halamannya belum ditulis. Contoh: `.pdf ambil 2-5,8`");
             }
             let mut parts = vec![];
             for n in &list {
@@ -224,11 +224,13 @@ async fn unite(dir: &Path, parts: &[String]) -> Result<()> {
 
 async fn merge(c: &Ctx, first: Message) -> Result<()> {
     if pdf_of(&first).is_none() {
-        bail!("reply ke PDF yang pertama");
+        bail!("balas PDF yang pertama");
     }
     let end = c.msg.id();
     if end - first.id() > MAX_BACK {
-        bail!("PDF itu terlalu jauh di atas. Kirim ulang berurutan, lalu reply yang pertama");
+        bail!(
+            "PDF itu terlalu jauh di atas. Kirim ulang semuanya berurutan, lalu balas yang pertama"
+        );
     }
     let ids: Vec<i32> = (first.id()..end).collect();
     let mut found: Vec<Message> = vec![];
@@ -240,7 +242,7 @@ async fn merge(c: &Ctx, first: Message) -> Result<()> {
     }
     found.sort_by_key(|m| m.id());
     if found.len() < 2 {
-        bail!("hanya ada satu PDF dari situ sampai sini");
+        bail!("hanya ada satu PDF dari pesan itu sampai sekarang");
     }
     if found.len() > MAX_MERGE {
         bail!("ada {} PDF, maksimal {MAX_MERGE}", found.len());
@@ -254,7 +256,7 @@ async fn merge(c: &Ctx, first: Message) -> Result<()> {
         write!(names, "\n{}. {stem}", i + 1)?;
         parts.push(file);
     }
-    c.say(format!("📚 Menggabungkan {} PDF…", parts.len())).await?;
+    c.progress(format!("📚 Menggabungkan {} PDF…", parts.len())).await;
     unite(&dir.0, &parts).await?;
     let caption = crate::ui::truncate(&format!("📚 {} PDF:{names}", parts.len()), 900);
     send(c, &dir.0.join("out.pdf"), "gabungan.pdf", &caption).await
@@ -345,7 +347,7 @@ async fn from_pictures(c: &Ctx, r: Message) -> Result<()> {
         a if a.to_lowercase().ends_with(".pdf") => safe_file_name(a),
         a => format!("{}.pdf", safe_file_name(a)),
     };
-    c.say("📕 Membuat PDF…").await?;
+    c.progress("📕 Membuat PDF…").await;
     let mut list = vec![];
     for m in album(c, r).await? {
         let (bytes, _) = picture(c, &m).await?;

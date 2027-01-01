@@ -36,22 +36,22 @@ impl Plugin for YtDlp {
                 Owner,
                 ["yt", "video"],
                 "[720] <link atau judul>",
-                "Unduh video dari YouTube dan ratusan situs lain, lalu kirim ke sini. Resolusi maksimal 720p kecuali disebut",
+                "Unduh video dari YouTube atau ratusan situs lain, lalu kirim ke sini. Resolusinya paling tinggi 720p, kecuali kamu sebut sendiri",
                 video
             ),
             cmd!(
                 Owner,
                 ["song", "lagu"],
                 "<link atau judul>",
-                "Unduh suaranya saja sebagai MP3",
+                "Unduh suara dari sebuah video sebagai MP3",
                 song
             ),
-            cmd!(Owner, ["yts"], "<judul>", "Cari di YouTube", search),
+            cmd!(Owner, ["yts"], "<judul>", "Cari video di YouTube", search),
             cmd!(
                 Owner,
                 ["ytcookies"],
                 "[semua|hapus]",
-                "Pasang cookies.txt yang di-reply untuk situs yang minta login. Hanya cookie YouTube dan Google yang disimpan, kecuali dengan semua. Pesan filenya dihapus setelah tersimpan",
+                "Pasang file cookies.txt yang dibalas, untuk situs yang minta login. Hanya cookie YouTube dan Google yang disimpan, kecuali kamu menambahkan kata semua. Pesan filenya dihapus setelah tersimpan",
                 cookies
             ),
         ]
@@ -96,7 +96,7 @@ fn complaint(stderr: &str) -> String {
     let mut out = truncate(line, 300);
     let lower = line.to_lowercase();
     if ["cookies", "sign in", "log in", "login"].iter().any(|w| lower.contains(w)) {
-        out += "\n\nSitus itu minta login. Pasang cookies: reply .ytcookies ke file cookies.txt, caranya ada di README.";
+        out += "\n\nSitus itu minta login. Balas file cookies.txt dengan `.ytcookies`, caranya ada di README.";
     }
     out
 }
@@ -131,7 +131,7 @@ fn read_cookies(text: &str, all: bool) -> Result<(String, BTreeMap<String, usize
     }
     if sites.is_empty() {
         bail!(
-            "tidak ada cookie YouTube atau Google di file itu. Untuk situs lain: ytcookies semua"
+            "tidak ada cookie YouTube atau Google di file itu. Untuk situs lain, pakai `.ytcookies semua`"
         );
     }
     Ok((out, sites))
@@ -158,7 +158,9 @@ async fn cookies(c: &Ctx) -> Result<()> {
     };
     let Some(m) = c.reply().await? else {
         let Ok(text) = tokio::fs::read_to_string(&jar).await else {
-            bail!("belum ada cookies. Reply ke file cookies.txt untuk memasangnya");
+            bail!(
+                "belum ada cookies. Balas file cookies.txt dengan `.ytcookies` untuk memasangnya"
+            );
         };
         let (_, sites) = read_cookies(&text, true)?;
         // Names of sites only, never the cookies.
@@ -169,7 +171,9 @@ async fn cookies(c: &Ctx) -> Result<()> {
     if !c.app.is_mine(&m) || m.forward_header().is_some() {
         bail!("file cookies harus kiriman kamu sendiri");
     }
-    let Some(Media::Document(doc)) = m.media() else { bail!("reply ke file cookies.txt") };
+    let Some(Media::Document(doc)) = m.media() else {
+        bail!("balas pesan yang berisi file cookies.txt")
+    };
     let bytes = super::files::fetch(c, &doc, 2 * 1024 * 1024).await?;
     let (file, sites) = read_cookies(&String::from_utf8_lossy(&bytes), all)?;
     write_private(&jar, file.as_bytes())?;
@@ -178,7 +182,7 @@ async fn cookies(c: &Ctx) -> Result<()> {
     let text = Text::new()
         .title("🍪 Cookies tersimpan")
         .line(raw(describe_cookies(&sites).html()))
-        .when(deleted.is_err(), |t| t.hint("Pesan filenya gagal dihapus, hapus sendiri ya."));
+        .when(deleted.is_err(), |t| t.hint("Pesan filenya gagal dihapus. Tolong hapus sendiri."));
     c.show(text).await
 }
 
@@ -244,7 +248,7 @@ async fn fetch(c: &Ctx, dir: &Path, what: &str, options: &[&str]) -> Result<Foun
         bail!("yt-dlp: {}", complaint(&String::from_utf8_lossy(&errors.await.unwrap_or_default())));
     }
     // It ends without an error when a file is over the limit.
-    let found = found.context("tidak ada yang diunduh; mungkin filenya terlalu besar")?;
+    let found = found.context("tidak ada yang terunduh, mungkin karena filenya terlalu besar")?;
     // yt-dlp answers with an absolute path, while `dir` is usually relative or behind a symlink.
     let (real, inside) =
         (tokio::fs::canonicalize(&found.path).await, tokio::fs::canonicalize(dir).await?);
@@ -280,7 +284,7 @@ async fn video(c: &Ctx) -> Result<()> {
             "link atau judulnya belum ditulis. Contoh: `.yt https://youtu.be/…`, atau `.yt 480 judul videonya`"
         );
     }
-    c.say("🔎 Mencari…").await?;
+    c.progress("🔎 Mencari…").await;
     let dir = Scratch::new(c)?;
     // MP4 parts first: they play everywhere and need no conversion.
     let format = format!(
@@ -296,7 +300,7 @@ async fn song(c: &Ctx) -> Result<()> {
     if c.args.is_empty() {
         bail!("link atau judulnya belum ditulis. Contoh: `.song judul lagunya`");
     }
-    c.say("🔎 Mencari…").await?;
+    c.progress("🔎 Mencari…").await;
     let dir = Scratch::new(c)?;
     let options =
         ["-f", "ba/b", "-x", "--audio-format", "mp3", "--audio-quality", "2", "--embed-metadata"];
@@ -315,7 +319,7 @@ async fn search(c: &Ctx) -> Result<()> {
     if c.args.is_empty() {
         bail!("judulnya belum ditulis. Contoh: `.yts belajar rust`");
     }
-    c.say("🔎 Mencari…").await?;
+    c.progress("🔎 Mencari…").await;
     let mut p = base(c);
     p.args(["--flat-playlist", "--print", "%(.{title,uploader,duration,url})j", "--"])
         .arg(format!("ytsearch6:{}", c.args));

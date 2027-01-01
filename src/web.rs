@@ -54,7 +54,7 @@ impl Web {
     fn address(&self, url: &str) -> Result<reqwest::Url> {
         let u = reqwest::Url::parse(url).context("alamat web tidak valid")?;
         if !matches!(u.scheme(), "http" | "https") {
-            bail!("hanya alamat http dan https");
+            bail!("hanya alamat http dan https yang didukung");
         }
         #[cfg(test)]
         if let Some(to) = self.reroute.lock().unwrap().as_ref() {
@@ -125,6 +125,7 @@ impl Web {
         url: &str,
         query: &[(String, String)],
         hosts: &[String],
+        also: Option<u16>,
     ) -> Result<String> {
         let mut next = reqwest::Url::parse(url).context("alamat web tidak valid")?;
         if !query.is_empty() {
@@ -135,7 +136,7 @@ impl Web {
             if next.scheme() != "https" || next.port().is_some() || !hosts.iter().any(|h| h == host)
             {
                 bail!(
-                    "script ini tidak boleh membuka {}://{host}. Yang diizinkan: {}",
+                    "skrip ini tidak boleh membuka {}://{host}. Yang diizinkan: {}",
                     next.scheme(),
                     if hosts.is_empty() { "tidak ada".into() } else { hosts.join(", ") }
                 );
@@ -149,7 +150,7 @@ impl Web {
                 continue;
             }
             let body = body(r, 200 * 1024).await?;
-            if !status.is_success() {
+            if !status.is_success() && also != Some(status.as_u16()) {
                 bail!(
                     "server menjawab {status}{}",
                     reason(serde_json::from_slice(&body).ok().as_ref())

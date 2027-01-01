@@ -26,7 +26,7 @@ use crate::link;
 use crate::plugin::{Answer, Press};
 use crate::plugins::whisper;
 use crate::session::FileSession;
-use crate::ui::{CLOSE, Rich, View, flatten, plain, truncate};
+use crate::ui::{CLOSE, Rich, View, flatten, plain, prose, truncate};
 use crate::util::{PANICKED, caught, lock};
 
 /// How long the bot has for an answer, which normally takes a fraction of this.
@@ -121,6 +121,15 @@ pub async fn connect(
     if app.assistant.set(bot.clone()).is_err() {
         bail!("bot asisten sudah berjalan");
     }
+    tokio::spawn({
+        let (app, bot) = (app.clone(), bot.clone());
+        // Looked up now instead of with the first menu.
+        async move {
+            if let Err(e) = bot.peer(&app).await {
+                debug!("bot asisten: {e:#}");
+            }
+        }
+    });
     let weak = Arc::downgrade(&app);
     drop(app);
     tokio::spawn(async move {
@@ -358,21 +367,31 @@ impl Assistant {
                     };
                     caught(run(&press)).await.unwrap_or_else(|| Err(anyhow!(PANICKED)))
                 }
-                None => Err(anyhow!("tombol ini dari versi lama")),
+                None => Err(anyhow!("tombol ini berasal dari versi lama. Buka menunya lagi")),
             }
         };
         match answer {
             Ok(Answer::View(v)) => {
                 let m = message(&app, &v)?;
-                // The button shows a spinner until this arrives, so it goes first.
-                q.answer().send().await?;
-                self.edit(&q, m, &v, &app).await
+                // At the same time. The first only ends the spinner on the button.
+                let answer = q.answer();
+                let (answered, edited) = tokio::join!(answer.send(), self.edit(&q, m, &v, &app));
+                if let Err(e) = answered {
+                    debug!("button: {e}");
+                }
+                edited
             }
             Ok(Answer::Toast(t)) => Ok(q.answer().text(truncate(&t, 190)).send().await?),
             Ok(Answer::Alert(t)) => Ok(q.answer().alert(truncate(&t, 199)).send().await?),
             Err(e) => {
                 warn!(route, "{e:#}");
-                Ok(q.answer().alert(truncate(&explain(&e), 190)).send().await?)
+                Ok(q.answer()
+                    .alert(truncate(
+                        &plain(&prose(&explain(&e), app.config.prefix).to_string()),
+                        190,
+                    ))
+                    .send()
+                    .await?)
             }
         }
     }

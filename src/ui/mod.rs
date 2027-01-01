@@ -23,7 +23,7 @@ pub use entities::{after, to_html, to_markdown};
 pub use keys::{Button, CLOSE, Keyboard};
 pub use markdown::from_markdown;
 pub use rich::{Rich, complete, flatten, is_partial};
-pub use text::{Html, Text, b, code, i, link, plain, raw, truncate};
+pub use text::{Html, Text, b, code, i, link, plain, prose, raw, truncate};
 
 /// A message with optional buttons.
 #[derive(Clone, Debug, Default)]

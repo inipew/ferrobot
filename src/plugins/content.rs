@@ -94,7 +94,7 @@ impl Content {
     pub async fn capture(c: &Ctx, text: &str) -> Result<Self> {
         let Some(r) = c.reply().await? else {
             if text.is_empty() {
-                bail!("tulis isinya, atau reply ke sebuah pesan");
+                bail!("isinya belum ada. Tulis setelah perintahnya, atau balas sebuah pesan");
             }
             let (text, entities) = c.typed(text);
             return Ok(match rich(&to_markdown(&text, &entities)) {
@@ -197,7 +197,7 @@ impl Content {
                 let found =
                     app.client.get_messages_by_id(self.place.unwrap_or(app.me.peer), &[id]).await?;
                 let m = found.into_iter().next().flatten().and_then(|m| m.media());
-                Some(m.context("salinan medianya di chat log sudah terhapus")?)
+                Some(m.context("salinan media itu di chat log sudah terhapus. Simpan ulang")?)
             }
         })
     }

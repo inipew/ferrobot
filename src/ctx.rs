@@ -1,6 +1,7 @@
 use std::io::Cursor;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use grammers_client::message::{InputMessage, Message};
@@ -8,7 +9,8 @@ use grammers_client::parsers::parse_html_message;
 use grammers_client::peer::Peer;
 use grammers_client::{InvocationError, tl};
 use grammers_session::types::{PeerId, PeerKind, PeerRef};
-use tokio::sync::{Mutex, OnceCell};
+use tokio::sync::{Mutex, OnceCell, oneshot};
+use tokio::task::JoinHandle;
 
 use crate::app::{App, MARK, guard};
 use crate::ui::{Rich, View, after, flatten, plain, to_html};
@@ -25,7 +27,12 @@ pub struct Ctx {
     output: Mutex<Option<Message>>,
     /// The message with the result and its text, for `autodel`.
     shown: std::sync::Mutex<Option<(i32, String)>>,
+    /// The notice of `progress`: what calls it off, and the task that shows it.
+    notice: std::sync::Mutex<Option<(oneshot::Sender<()>, JoinHandle<()>)>>,
 }
+
+/// How long work may take before it is announced.
+const QUIET: Duration = Duration::from_millis(250);
 
 /// A user (or channel) that a command acts upon.
 pub struct Target {
@@ -91,6 +98,7 @@ impl Ctx {
             replied: OnceCell::new(),
             output: Mutex::new(None),
             shown: Default::default(),
+            notice: Default::default(),
         }
     }
 
@@ -129,7 +137,7 @@ impl Ctx {
     }
 
     pub async fn need_reply(&self) -> Result<Message> {
-        self.reply().await?.context("reply ke sebuah pesan dulu")
+        self.reply().await?.context("balas sebuah pesan dulu")
     }
 
     /// Where a new message should be attached: the replied message, else the current topic.
@@ -147,13 +155,51 @@ impl Ctx {
         let html = html.as_ref();
         let (plain, _) = parse_html_message(html);
         if utf16_len(&plain) > MAX_MESSAGE {
-            self.say_short("📄 Hasilnya panjang, dikirim sebagai file.").await?;
+            self.say_short(
+                "📄 Hasilnya terlalu panjang untuk satu pesan, jadi dikirim sebagai file.",
+            )
+            .await?;
             return self.send_text_file("output.txt", &plain).await;
         }
         self.say_short(html).await
     }
 
+    /// Says what is being worked on, without holding up the work. If the result comes right
+    /// away, the notice is not shown at all, rather than for a blink.
+    pub async fn progress(&self, html: impl Into<String>) {
+        let html = html.into();
+        if !self.mine {
+            // Needs the message that `say` makes for a sudo user.
+            let _ = self.say(html).await;
+            return;
+        }
+        self.settle().await;
+        let (stop, stopped) = oneshot::channel();
+        let (msg, prefix) = (self.msg.clone(), self.app.config.prefix);
+        let task = tokio::spawn(async move {
+            // Also ends here when the command is gone.
+            if tokio::time::timeout(QUIET, stopped).await.is_ok() {
+                return;
+            }
+            let body = InputMessage::new().html(guard(&html, prefix)).link_preview(false);
+            if let Err(e) = msg.edit(body).await {
+                tracing::debug!("progress: {e}");
+            }
+        });
+        *lock(&self.notice) = Some((stop, task));
+    }
+
+    /// After this no notice comes anymore that could replace a result.
+    async fn settle(&self) {
+        let notice = lock(&self.notice).take();
+        if let Some((stop, task)) = notice {
+            let _ = stop.send(());
+            let _ = task.await;
+        }
+    }
+
     async fn say_short(&self, html: &str) -> Result<()> {
+        self.settle().await;
         // Guarded because edited messages are read as commands too.
         let body =
             InputMessage::new().html(guard(html, self.app.config.prefix)).link_preview(false);
@@ -198,6 +244,7 @@ impl Ctx {
     /// are not possible, or for a sudo user (who could not press them), it is shown as text.
     pub async fn show(&self, view: impl Into<View>) -> Result<()> {
         let view = view.into();
+        self.settle().await;
         if self.mine
             && !view.keys.is_empty()
             && let Some(bot) = self.app.assistant.get()
@@ -226,6 +273,7 @@ impl Ctx {
         if !self.mine || !rich.fits() {
             return self.say(html).await;
         }
+        self.settle().await;
         let chat = self.chat().await?;
         if self.app.me.premium.load(Ordering::Relaxed) {
             // The one in grammers leaves the rich content out.
@@ -290,6 +338,7 @@ impl Ctx {
 
     /// Removes the command itself, when it is the owner's.
     pub async fn delete_command(&self) -> Result<()> {
+        self.settle().await;
         if self.mine {
             self.msg.delete().await?;
         }
@@ -299,7 +348,9 @@ impl Ctx {
     /// Finds whom a command is about: the replied sender, `@username`, an ID, or a text mention.
     pub async fn target(&self) -> Result<Target> {
         if let Some(r) = self.reply().await? {
-            let id = r.sender_id().context("pesan itu tidak punya pengirim (admin anonim?)")?;
+            let id = r
+                .sender_id()
+                .context("pengirim pesan itu tidak diketahui, mungkin admin anonim")?;
             let peer = match r.sender_ref().await.map_err(|e| anyhow!("{e}"))? {
                 Some(p) => p,
                 None => self.app.known_peer(id).await?,
@@ -310,7 +361,7 @@ impl Ctx {
 
         if let Some((user_id, end)) = self.text_mention() {
             let id = PeerId::user(user_id)
-                .context("ID itu tidak dikenali. Pakai @username, atau reply ke pesannya")?;
+                .context("ID itu tidak dikenali. Pakai @username, atau balas pesannya")?;
             let units: Vec<u16> = self.msg.text().encode_utf16().skip(end).collect();
             let rest = String::from_utf16_lossy(&units).trim().to_string();
             return self.target_from_ref(self.app.known_peer(id).await?, rest).await;
@@ -323,17 +374,17 @@ impl Ctx {
         }
         if let Ok(n) = first.parse::<i64>() {
             let id = PeerId::from_bot_api_dialog_id(n)
-                .context("ID itu tidak dikenali. Pakai @username, atau reply ke pesannya")?;
+                .context("ID itu tidak dikenali. Pakai @username, atau balas pesannya")?;
             return self.target_from_ref(self.app.known_peer(id).await?, rest.into()).await;
         }
-        bail!("siapa? Reply ke pesannya, atau tulis @username / ID")
+        bail!("orangnya belum disebut. Balas pesannya, atau tulis @username atau ID-nya")
     }
 
     /// Like [`Self::target`], but refuses the owner's own account.
     pub async fn other_target(&self) -> Result<Target> {
         let t = self.target().await?;
         if t.peer.id == self.app.me.id || t.peer.id == PeerId::self_user() {
-            bail!("itu akun userbot ini sendiri");
+            bail!("itu akunmu sendiri");
         }
         Ok(t)
     }

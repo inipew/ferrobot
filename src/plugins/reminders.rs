@@ -41,11 +41,11 @@ impl Plugin for Reminders {
                 Owner,
                 ["remind", "ingatkan"],
                 "<waktu> <teks>",
-                "Ingatkan kamu nanti; bisa dengan reply. Contoh waktu: 10m, 1h30m, 18:30, besok 08:00, senin 9:00, 25-12 07:00, tiap hari 07:00",
+                "Buat pengingat. Isinya bisa diambil dari pesan yang dibalas. Contoh waktu: 10m, 1h30m, 18:30, besok 08:00, senin 9:00, 25-12 07:00, atau tiap hari 07:00",
                 remind
             ),
-            cmd!(Owner, ["reminders"], "", "Daftar pengingat", reminders),
-            cmd!(Owner, ["unremind"], "<nomor>", "Hapus pengingat", unremind),
+            cmd!(Owner, ["reminders"], "", "Tampilkan daftar pengingat", reminders),
+            cmd!(Owner, ["unremind"], "<nomor>", "Hapus sebuah pengingat", unremind),
         ]
     }
 
@@ -96,7 +96,7 @@ fn alarm(id: &str, r: &Reminder, due: i64, now: i64) -> View {
     let text = Text::new()
         .title("⏰ Pengingat")
         .line(raw(&r.html))
-        .when(late, |t| t.hint("Terlambat: bot sedang tidak jalan saat waktunya tiba."));
+        .when(late, |t| t.hint("Terlambat, karena bot sedang mati saat waktunya tiba."));
     let call = |label: &str, what: &str| Button::call(label, "rem", format!("{id} {what}"));
     let keys = Keyboard::new()
         .row([call("+10 menit", "10m"), call("+1 jam", "1h"), call("Besok", "1d")])
@@ -127,7 +127,7 @@ async fn remind(c: &Ctx) -> Result<()> {
         }
     }
     if html.is_empty() {
-        bail!("tulis apa yang harus diingatkan, atau reply ke sebuah pesan");
+        bail!("isinya belum ada. Tulis apa yang perlu diingatkan, atau balas sebuah pesan");
     }
     let id = add(&c.app, &Reminder { html, at, every, fired: false })?;
     let mut text = Text::new()
@@ -145,7 +145,7 @@ fn list(app: &App) -> View {
     let mut all = app.store.numbered::<Reminder>(NS);
     all.retain(|(_, r)| !r.fired);
     if all.is_empty() {
-        return Text::new().line("Tidak ada pengingat").into();
+        return Text::new().line("Belum ada pengingat").into();
     }
     all.sort_by_key(|(_, r)| r.at);
     let mut text = Text::new().title("⏰ Pengingat");

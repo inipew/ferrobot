@@ -39,15 +39,27 @@ impl Plugin for Globals {
             cmd!(
                 Owner,
                 ["gban"],
-                "<user> [alasan]",
-                "Ban di semua grup yang kamu kelola, dan saat ia masuk ke grup lain milikmu",
+                "<orang> [alasan]",
+                "Ban seseorang di semua grup yang kamu kelola, termasuk saat dia masuk ke grup lain milikmu nanti",
                 gban
             ),
-            cmd!(Owner, ["ungban"], "<user>", "Cabut gban", ungban),
-            cmd!(Owner, ["gmute"], "<user> [alasan]", "Mute di semua grup yang kamu kelola", gmute),
-            cmd!(Owner, ["ungmute"], "<user>", "Cabut gmute", ungmute),
-            cmd!(Owner, ["gkick"], "<user>", "Keluarkan dari semua grup yang kamu kelola", gkick),
-            cmd!(Owner, ["glist"], "", "Daftar gban dan gmute", glist),
+            cmd!(Owner, ["ungban"], "<orang>", "Cabut gban seseorang", ungban),
+            cmd!(
+                Owner,
+                ["gmute"],
+                "<orang> [alasan]",
+                "Mute seseorang di semua grup yang kamu kelola",
+                gmute
+            ),
+            cmd!(Owner, ["ungmute"], "<orang>", "Cabut gmute seseorang", ungmute),
+            cmd!(
+                Owner,
+                ["gkick"],
+                "<orang>",
+                "Keluarkan seseorang dari semua grup yang kamu kelola",
+                gkick
+            ),
+            cmd!(Owner, ["glist"], "", "Tampilkan daftar gban dan gmute", glist),
         ]
     }
 
@@ -111,7 +123,7 @@ fn harmless(e: &anyhow::Error) -> bool {
 
 /// Runs over all managed groups. `None` lifts the restrictions.
 async fn everywhere(c: &Ctx, user: PeerRef, p: Option<Punish>) -> Result<String> {
-    c.say("🌍 Mencari grup yang kamu kelola…").await?;
+    c.progress("🌍 Mencari grup yang kamu kelola…").await;
     c.app.cache.forget_groups().await;
     let groups = c.app.managed_groups().await?;
     let (mut done, mut failed) = (0, vec![]);

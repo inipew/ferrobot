@@ -22,8 +22,8 @@ use crate::assistant::Assistant;
 use crate::ctx::{html_of, mention};
 use crate::dispatch::explain;
 use crate::plugins::content::Content;
-use crate::ui::{Button, Keyboard, Text, View, code, plain, raw, truncate};
-use crate::util::{PerMinute, Rate, esc, lock};
+use crate::ui::{Button, Keyboard, Text, View, code, plain, prose, raw, truncate};
+use crate::util::{PerMinute, Rate, lock};
 
 /// Forwarded messages that can still be answered.
 const REMEMBER: usize = 1000;
@@ -199,7 +199,8 @@ impl Assistant {
         }
         if m.peer_id() == app.me.id {
             if let Err(e) = self.owner_wrote(app, m).await {
-                self.say(app, app.me.id, &format!("❌ {}", esc(&explain(&e)))).await?;
+                self.say(app, app.me.id, &format!("❌ {}", prose(&explain(&e), app.config.prefix)))
+                    .await?;
             }
             return Ok(());
         }
@@ -255,7 +256,7 @@ impl Assistant {
                 .line(raw(format!("👤 {}", mention(from, &name))))
                 .field_opt("Username", user.and_then(|u| u.username().map(|n| format!("@{n}"))))
                 .field("ID", code(from.to_string()))
-                .hint("Reply ke pesannya di bawah untuk menjawab.");
+                .hint("Balas pesannya di bawah untuk menjawab.");
             let keys = Keyboard::new().row([Button::call("🚫 Blokir", "botban", from.to_string())]);
             let id = self.tell(app, &View::new(text).keys(keys)).await?;
             self.remember(app, id, m)?;
@@ -300,13 +301,13 @@ impl Assistant {
                     let who = match (&origin, args.parse()) {
                         (Some(l), _) => l.user,
                         (None, Ok(id)) => PeerId::user(id).context("ID tidak valid")?,
-                        _ => bail!("reply ke pesan orangnya, atau tulis ID-nya"),
+                        _ => bail!("balas pesan orangnya, atau tulis ID-nya"),
                     };
                     return self.manage(app, &name, who).await;
                 }
                 _ if origin.is_none() => {
                     if !self.command(app, m, &name).await? {
-                        bail!("tidak ada command /{name}");
+                        bail!("tidak ada perintah /{name}");
                     }
                     return Ok(());
                 }
@@ -321,12 +322,12 @@ impl Assistant {
         }
         let Some(to) = origin else {
             if self.relays(app) && !text.starts_with(MARK) && m.via_bot_id().is_none() {
-                bail!("untuk siapa? Reply ke pesan orangnya");
+                bail!("penerimanya belum jelas. Balas pesan orangnya");
             }
             return Ok(());
         };
         if m.via_bot_id().is_some() {
-            bail!("pesan bertombol tidak bisa diteruskan");
+            bail!("pesan dengan tombol tidak bisa diteruskan");
         }
         let media = file_of(m);
         let html = html_of(m).trim_start_matches(MARK).to_string();
@@ -337,7 +338,7 @@ impl Assistant {
         let sent = self.deliver(app, to.user, Some(to.there), &View::html(html), id).await;
         sent.map_err(|e| match e.downcast_ref::<grammers_client::InvocationError>() {
             Some(x) if x.is("USER_IS_BLOCKED") => {
-                anyhow!("tidak terkirim: orang itu memblokir bot")
+                anyhow!("tidak terkirim karena orang itu memblokir bot")
             }
             _ => anyhow!("tidak terkirim: {}", explain(&e)),
         })
@@ -361,7 +362,7 @@ impl Assistant {
 
     pub fn ban(&self, app: &App, who: PeerId) -> Result<String> {
         if who == app.me.id {
-            bail!("itu kamu sendiri");
+            bail!("itu akunmu sendiri");
         }
         app.store.set(&self.ns_banned(), &who.to_string(), &true)?;
         Ok(format!("🚫 <code>{who}</code> diblokir dari bot. Cabut dengan /unban {who}"))
@@ -384,11 +385,11 @@ impl Assistant {
     async fn open(&self, app: &App, to: PeerId, code: &str) -> Result<()> {
         let ns = self.ns_shares();
         let Some(share) = app.store.get::<Share>(&ns, code) else {
-            return self.say(app, to, "🔗 Link ini tidak berlaku lagi.").await;
+            return self.say(app, to, "🔗 Link ini sudah tidak berlaku.").await;
         };
         for item in &share.items {
             if let Err(e) = self.deliver(app, to, None, &View::html(&item.html), item.media).await {
-                self.say(app, to, "😕 Filenya sedang tidak bisa dikirim.").await?;
+                self.say(app, to, "😕 Filenya belum bisa dikirim. Coba lagi nanti.").await?;
                 return Err(e.context(format!("link {code}")));
             }
         }

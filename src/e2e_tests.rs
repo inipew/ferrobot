@@ -38,7 +38,7 @@ async fn afk_answers_private_messages() {
     s.short(2, BUDI, false, "halo");
     s.until("reply to Budi", |w| !w.sent.is_empty()).await;
     let t = s.sent_to(BUDI)[0].clone();
-    assert!(t.starts_with(MARK) && t.contains("tidur") && t.contains("Kira-kira balik"), "{t}");
+    assert!(t.starts_with(MARK) && t.contains("tidur") && t.contains("Kira-kira kembali"), "{t}");
 
     // The same person again: within the pause. A bot: never.
     s.short(3, BUDI, false, "oi");
@@ -178,8 +178,8 @@ fn sticker(id: i32, emoji: &str) -> grammers_client::tl::types::Message {
 async fn kang(s: &Server, id: i32, text: &str, target: i32) -> String {
     let before = s.world.lock().unwrap().edits.len();
     s.full(replying(message(id, ME, false, text), target));
-    s.until("kang result", |w| w.edits.len() >= before + 2).await;
-    s.world.lock().unwrap().edits[before + 1].clone()
+    s.until("kang result", |w| w.edits[before..].last().is_some_and(|e| !e.ends_with('…'))).await;
+    s.world.lock().unwrap().edits.last().unwrap().clone()
 }
 
 #[tokio::test]
@@ -288,7 +288,7 @@ async fn aliases_and_suggestions() {
     assert!(command(&s, 1, ".alias h help").await.contains(".h → .help"));
     assert!(command(&s, 2, ".h ban").await.contains(".ban"));
     assert!(command(&s, 3, ".alias ping help").await.contains("❌"));
-    assert!(command(&s, 4, ".help pnig").await.contains("Maksudmu ping?"));
+    assert!(command(&s, 4, ".help pnig").await.contains("Maksudmu .ping?"));
     assert!(command(&s, 5, ".help notes").await.contains("save"));
     let t = command(&s, 16, ".help media").await;
     assert!(t.contains("pdf: pdf") && !t.contains("admin: "), "{t}");
@@ -307,7 +307,7 @@ async fn running_commands_can_be_cancelled() {
     s.full(message(2, ME, false, ".tasks"));
     s.until("list", |w| w.edits.iter().any(|e| e.contains("sh echo mulai"))).await;
     s.full(replying(message(3, ME, false, ".cancel"), 1));
-    s.until("cancelled", |w| w.edits.iter().any(|e| e.contains("❌ dibatalkan"))).await;
+    s.until("cancelled", |w| w.edits.iter().any(|e| e.contains("❌ Dibatalkan"))).await;
     // `.cancel` itself is on the list until it has answered.
     s.until("nothing left", |_| s.app.tasks.list().is_empty()).await;
 }
@@ -377,7 +377,7 @@ async fn group_moderation() {
         .await;
 
     s.full(in_group(7, ME, ".lock sticker"));
-    s.until("lock", last("🔒 sticker")).await;
+    s.until("lock", last("🔒 stiker")).await;
     let r = s.world.lock().unwrap().default_rights.clone().unwrap();
     assert!(r.send_stickers && !r.send_messages);
 }
@@ -619,7 +619,7 @@ async fn purge_stays_in_its_topic() {
     let purge = |id| in_group(id, ME, ".purge");
     // Just written in a topic: that is no reply, although Telegram marks it like one.
     let (t, gone) = run(in_topic(purge(200), 100, None)).await;
-    assert!(t.contains("reply ke sebuah pesan") && gone.is_empty(), "{t}");
+    assert!(t.contains("Balas sebuah pesan") && gone.is_empty(), "{t}");
     let (_, gone) = run(in_topic(purge(201), 100, Some(102))).await;
     assert_eq!(gone, [102, 104, 105, 200]);
     // "General": neither messages of a topic nor its beginning.
@@ -756,7 +756,7 @@ async fn known_spammers_stay_out() {
     };
     let t = in_group_command(&s, 1, ".antispam on").await;
     assert!(t.contains("✅ Aktif di grup ini") && t.contains("Aksi: ban"), "{t}");
-    assert!(t.contains("CAS: butuh cas_key"), "{t}");
+    assert!(t.contains("CAS: perlu cas_key"), "{t}");
     let now = now();
     {
         let mut w = s.world.lock().unwrap();
@@ -1080,7 +1080,7 @@ async fn must_join_a_channel_first() {
     s.until("reminder", |w| w.shown.len() == 2).await;
     {
         let w = s.world.lock().unwrap();
-        assert!(w.shown[1].1.contains("Budi, gabung dulu"));
+        assert!(w.shown[1].1.contains("Budi, bergabung dulu"));
         assert_eq!(w.shown[1].2[0][0].1, "https://t.me/kanal");
     }
     s.world.lock().unwrap().members.push(BUDI);
@@ -1425,7 +1425,7 @@ async fn whole_packs_are_copied() {
     m.media = Some(document(1, "image/webp", 10, vec![a.into()]));
     s.full(m);
     s.full(replying(message(21, ME, false, ".kangpack"), 20));
-    s.until("copied", |w| w.edits.last().is_some_and(|e| e.contains("53 sticker disalin"))).await;
+    s.until("copied", |w| w.edits.last().is_some_and(|e| e.contains("53 stiker disalin"))).await;
     let w = s.world.lock().unwrap();
     let (title, emoji) = w.packs.values().next().unwrap();
     assert_eq!((title.as_str(), emoji.len()), ("Kucing", 53));
@@ -1630,7 +1630,7 @@ async fn web_downloads() {
     let dir = s.app.config.downloads_dir();
     assert_eq!(std::fs::read(dir.join("a b.txt")).unwrap(), b"isi");
     last_edit(&s, 2, ".web https://contoh.com/tidakada", "404").await;
-    last_edit(&s, 3, ".web file:///etc/passwd", "hanya alamat http").await;
+    last_edit(&s, 3, ".web file:///etc/passwd", "anya alamat http").await;
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no leftovers");
 }
 
@@ -1710,7 +1710,7 @@ async fn ytdlp_downloads_video_and_sound() {
     s.full(m);
     s.full(replying(message(11, ME, false, ".ytcookies"), 10));
     s.until("only known sites", |w| {
-        w.edits.last().is_some_and(|e| e.contains("tidak ada cookie YouTube"))
+        w.edits.last().is_some_and(|e| e.contains("idak ada cookie YouTube"))
     })
     .await;
     s.full(replying(message(12, ME, false, ".ytcookies semua"), 10));
@@ -1800,7 +1800,7 @@ async fn helper_bot_passes_messages_both_ways() {
     // Commands of the account are not for Budi, and a message for nobody is refused.
     s.write_to_bot(ME, replying(message(62, ME, false, ".sh cat rahasia"), here));
     to_bot(&s, 63, ME, "untuk siapa ini");
-    s.until("hint", |w| w.told.iter().any(|t| t.0.contains("Reply ke pesan orangnya"))).await;
+    s.until("hint", |w| w.told.iter().any(|t| t.0.contains("Balas pesan orangnya"))).await;
     s.write_to_bot(ME, replying(message(64, ME, false, "/ban"), here));
     s.until("banned", |w| w.told.iter().any(|t| t.0.contains("diblokir dari bot"))).await;
     to_bot(&s, 52, BUDI, "halo?");
@@ -1828,7 +1828,7 @@ async fn results_of_commands_are_not_replies_in_the_helper_chat() {
 #[tokio::test]
 async fn relay_needs_start_and_is_off_by_default() {
     let s = start().await.with_helper().await;
-    assert!(command(&s, 1, ".botpm on").await.contains("tekan Start dulu"));
+    assert!(command(&s, 1, ".botpm on").await.contains("tekan Start"));
     for (id, text) in [(50, "halo"), (51, "/start"), (52, "/apa")] {
         to_bot(&s, id, BUDI, text);
     }
@@ -2070,7 +2070,7 @@ async fn machine_info() {
     let t = command(&s, 2, ".sys proses").await;
     println!("{t}");
     assert!(t.contains("Proses terberat") && t.contains("ferrobot"), "{t}");
-    assert!(command(&s, 3, ".sysinfo x").await.contains("pilihannya"));
+    assert!(command(&s, 3, ".sysinfo x").await.contains("Pilihannya"));
 }
 
 #[tokio::test]
@@ -2363,11 +2363,11 @@ async fn packaged_scripts_reach_their_sites_only() {
     assert!(t.contains("Subuh: 04:12\n") && t.contains("Isya: 19:20"), "{t}");
     let r = log.lock().unwrap()[0].clone();
     assert!(r.contains("city=bandung") && r.contains("method=20"), "{r}");
-    assert!(command(&s, 3, ".azan").await.contains("🕌 bandung"));
+    assert!(command(&s, 3, ".azan").await.contains("Jadwal salat Bandung"));
     let t = last_edit(&s, 4, ".gh https://github.com/a/b", "a/b").await;
     assert!(t.contains("x < y") && t.contains("⭐ 5") && !t.contains("Lisensi"), "{t}");
     last_edit(&s, 5, ".kamus Rust", "1. Iron oxide.").await;
-    last_edit(&s, 6, ".kamus zzz", "tak ada").await;
+    last_edit(&s, 6, ".kamus zzz", "idak ada arti untuk").await;
     let t = last_edit(&s, 7, ".anime frieren", "Frieren").await;
     assert!(t.contains("Adventure, Drama") && t.contains("9.3") && t.contains("SSS…"), "{t}");
 
@@ -2390,7 +2390,7 @@ async fn packaged_scripts_reach_their_sites_only() {
         "//! x\n//! internet: api.jikan.moe\nfn run(c) { for i in 0..20 { http_text(\"https://api.jikan.moe/v4/anime\"); } }").unwrap();
     last_edit(&s, 20, ".banyak", "maksimal 10").await;
     assert_eq!(log.lock().unwrap().len(), n + 10);
-    last_edit(&s, 21, ".eval http_text(\"https://a.b\")", "script yang terpasang").await;
+    last_edit(&s, 21, ".eval http_text(\"https://a.b\")", "skrip yang terpasang").await;
 }
 
 #[tokio::test]
@@ -2459,7 +2459,7 @@ async fn pdf_tools() {
     run(31, ".pdf");
     s.until("info", |w| w.edits.last().is_some_and(|e| e.contains("Halaman: 2"))).await;
     run(32, ".pdf teks");
-    s.until("no text", |w| w.edits.last().is_some_and(|e| e.contains("mungkin hasil scan"))).await;
+    s.until("no text", |w| w.edits.last().is_some_and(|e| e.contains("hasil pindaian"))).await;
     run(33, ".pdf foto 1-2");
     s.until("pictures", |w| w.media.len() == 3).await;
     {
@@ -2521,7 +2521,7 @@ async fn text_becomes_a_voice_message() {
         assert!(m.bytes.starts_with(b"OggS"));
     }
     last_edit(&s, 4, ".tts -su wilujeng", "tidak punya bahasa su").await;
-    last_edit(&s, 5, ".tts", "tulis teksnya").await;
+    last_edit(&s, 5, ".tts", "eksnya belum ada").await;
 }
 
 fn release(
@@ -2557,7 +2557,7 @@ async fn updates_are_checked_and_installed() {
     let program = |v: &str| format!("#!/bin/sh\necho ferrobot {v}\n").into_bytes();
 
     serve(vec![]).await;
-    last_edit(&s, 1, ".update", "belum ada rilis di github.com/inipew/ferrobot").await;
+    last_edit(&s, 1, ".update", "elum ada rilis di github.com/inipew/ferrobot").await;
     serve(release(crate::update::VERSION, b"x", None)).await;
     last_edit(&s, 2, ".update", "Sudah versi terbaru").await;
     last_edit(&s, 3, ".update pasang", "Sudah versi terbaru: ").await;
@@ -2574,7 +2574,7 @@ async fn updates_are_checked_and_installed() {
     last_edit(&s, 7, ".update pasang", "tidak bisa dijalankan").await;
     assert_eq!(std::fs::read(&exe).unwrap(), b"lama");
     assert!(!crate::update::new(&exe).exists() && !restarts());
-    last_edit(&s, 8, ".update balik", "tidak ada versi sebelumnya").await;
+    last_edit(&s, 8, ".update balik", "idak ada versi sebelumnya").await;
 
     serve(release("99.0.0", &program("99.0.0"), None)).await;
     last_edit(&s, 9, ".update pasang", "→ 99.0.0, memulai ulang").await;
@@ -2601,4 +2601,33 @@ async fn new_versions_are_announced_once() {
     crate::dispatch::tick(&s.app).await;
     s.settle().await;
     assert_eq!(s.world.lock().unwrap().told.len(), 1);
+}
+
+/// Over a real network every request takes its time, so they must not wait for each other
+/// without need.
+#[tokio::test]
+async fn nothing_waits_without_need() {
+    let s = start().await.with_helper().await;
+    let feed = "<rss version=\"2.0\"><channel><title>Blog</title><item><title>A</title>\
+                <guid>1</guid></item></channel></rss>";
+    let (address, _) = http(vec![("contoh.com/feed", 200, feed.into())]).await;
+    *s.app.web.reroute.lock().unwrap() = Some(address);
+    s.settle().await;
+    s.world.lock().unwrap().lag = std::time::Duration::from_millis(300);
+    s.world.lock().unwrap().calls.clear();
+    s.press(ME, "help:");
+    s.until("pressed", |w| !w.changed.is_empty()).await;
+    {
+        let w = s.world.lock().unwrap();
+        let at = |n: &str| w.calls.iter().find(|c| c.1.ends_with(n)).unwrap().0;
+        let (answer, edit) = (at("setBotCallbackAnswer"), at("editInlineBotMessage"));
+        let gap = answer.max(edit) - answer.min(edit);
+        assert!(gap.as_millis() < 250, "{gap:?}");
+        // The bot was looked up before anyone asked for a menu.
+        assert!(!w.calls.iter().any(|c| c.1.ends_with("resolveUsername")));
+    }
+    // Quick work is not announced.
+    let from = edits(&s);
+    last_edit(&s, 1, ".rss https://contoh.com/feed", "Feed ditambahkan").await;
+    assert_eq!(edits(&s), from + 1);
 }

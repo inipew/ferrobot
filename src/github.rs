@@ -111,7 +111,7 @@ pub async fn download(
         }
         let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
         if got != want {
-            bail!("file yang terunduh tidak cocok dengan checksum-nya");
+            bail!("file yang terunduh tidak cocok dengan checksum-nya, jadi tidak dipakai");
         }
         Ok(())
     })

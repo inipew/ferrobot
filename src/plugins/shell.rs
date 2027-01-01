@@ -28,7 +28,7 @@ impl Plugin for Shell {
             Owner,
             ["sh", "exec"],
             "<perintah>",
-            "Jalankan perintah shell (perlu enable_shell)",
+            "Jalankan perintah shell di mesin bot. Perlu enable_shell di config.toml",
             sh
         )]
     }
@@ -121,7 +121,9 @@ fn tail(s: &str) -> String {
 async fn sh(c: &Ctx) -> Result<()> {
     let cfg = &c.app.config;
     if !cfg.enable_shell {
-        bail!("shell dimatikan. Set enable_shell = true di config.toml lalu restart");
+        bail!(
+            "shell sedang dimatikan. Tulis enable_shell = true di config.toml, lalu mulai ulang bot"
+        );
     }
     if c.args.is_empty() {
         bail!("perintahnya belum ditulis. Contoh: `.sh uptime`");

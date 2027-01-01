@@ -62,7 +62,7 @@ ferrobot: userbot Telegram, Rust murni di atas MTProto
                             Jalankan lagi untuk mengganti versinya
   sudo ferrobot uninstall   hapus dari sistem; login dan data tetap ada
 
-  --config <file>   default: config.toml
+  --config <file>   bawaan: config.toml
   --version         versi program
 ";
 
@@ -242,7 +242,7 @@ async fn connected(
         matches!(&user.raw, grammers_client::tl::enums::User::User(u) if u.premium).into();
     let me = Me { id: user.id(), name: user.full_name(), peer, premium };
     if user.is_bot() {
-        bail!("ini akun bot; userbot butuh akun user biasa");
+        bail!("ini akun bot; userbot butuh akun pengguna biasa");
     }
     if mode == Mode::Login {
         println!("Login sebagai {}.", me.name);
@@ -253,9 +253,9 @@ async fn connected(
     let app = Arc::new(App::new(client.clone(), session.clone(), config, me, control)?);
     let (n, errors) = app.scripts.reload(|n| app.is_reserved(n))?;
     for e in errors {
-        warn!("script {e}");
+        warn!("skrip {e}");
     }
-    info!("Masuk sebagai {}, {n} script dimuat. Coba kirim {}ping", app.me.name, app.config.prefix);
+    info!("Masuk sebagai {}, {n} skrip dimuat. Coba kirim {}ping", app.me.name, app.config.prefix);
     // A new version has to run for a while first.
     let prove = tokio::time::sleep(if update::on_trial() { update::PROVE } else { Duration::ZERO });
     let mut prove = std::pin::pin!(prove);

@@ -19,18 +19,18 @@ impl Plugin for Misc {
     }
     fn commands(&self) -> Vec<Command> {
         vec![
-            cmd!(Sudo, ["id"], "", "ID chat, pesan dan pengirim", id),
-            cmd!(Sudo, ["whois", "info"], "[user]", "Info sebuah akun", whois),
-            cmd!(Sudo, ["chatinfo"], "", "Info grup atau channel ini", chatinfo),
+            cmd!(Sudo, ["id"], "", "Tampilkan ID chat, pesan, dan pengirimnya", id),
+            cmd!(Sudo, ["whois", "info"], "[orang]", "Tampilkan info sebuah akun", whois),
+            cmd!(Sudo, ["chatinfo"], "", "Tampilkan info grup atau channel ini", chatinfo),
             cmd!(
                 Owner,
                 ["tr"],
                 "[bahasa] [teks]",
-                "Terjemahkan teks atau pesan yang di-reply (default: id)",
+                "Terjemahkan teks atau pesan yang dibalas. Tanpa kode bahasa, hasilnya bahasa Indonesia",
                 translate
             ),
-            cmd!(Owner, ["react"], "<emoji>", "Beri reaksi ke pesan yang di-reply", react),
-            cmd!(Owner, ["fsave"], "", "Teruskan pesan yang di-reply ke Saved Messages", fsave),
+            cmd!(Owner, ["react"], "<emoji>", "Beri reaksi pada pesan yang dibalas", react),
+            cmd!(Owner, ["fsave"], "", "Teruskan pesan yang dibalas ke Saved Messages", fsave),
         ]
     }
 }
@@ -59,7 +59,7 @@ async fn whois(c: &Ctx) -> Result<()> {
         c.target().await?.peer
     };
     let Peer::User(u) = c.app.client.resolve_peer(peer).await? else {
-        bail!("itu bukan akun user");
+        bail!("itu bukan akun pengguna");
     };
     let tl::enums::users::UserFull::Full(full) =
         c.app.client.invoke(&tl::functions::users::GetFullUser { id: peer.into() }).await?;
@@ -124,7 +124,7 @@ async fn chatinfo(c: &Ctx) -> Result<()> {
             text.field_opt("Anggota", positive(f.participants_count))
                 .field_opt("Online", positive(f.online_count))
                 .field_opt("Admin", positive(f.admins_count))
-                .field_opt("Dibanned", positive(f.kicked_count))
+                .field_opt("Diban", positive(f.kicked_count))
                 .field_opt("Slow mode (detik)", positive(f.slowmode_seconds)),
             f.about,
         ),
@@ -154,7 +154,7 @@ async fn translate(c: &Ctx) -> Result<()> {
         _ => text.to_string(),
     };
     if text.is_empty() {
-        bail!("tidak ada teks untuk diterjemahkan");
+        bail!("teksnya belum ada. Tulis setelah perintahnya, atau balas sebuah pesan");
     }
     let tl::enums::messages::TranslatedText::TranslateResult(res) = c
         .app

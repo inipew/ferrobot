@@ -28,27 +28,27 @@ impl Plugin for BotPm {
                 Owner,
                 ["botpm"],
                 "[on|off]",
-                "Teruskan pesan orang ke bot asisten; reply di sana untuk menjawab. Di chat bot: /ban, /unban, /info",
+                "Teruskan pesan orang ke bot asisten, lalu balas di sana untuk menjawab. Di chat bot tersedia /ban, /unban, dan /info",
                 botpm
             ),
             cmd!(
                 Owner,
                 ["botcmd"],
                 "<nama> [teks]",
-                "Buat command untuk bot asisten dari teks atau pesan yang di-reply. Bisa memakai {name} dan lainnya, tombol, dan %%% seperti save. Nama start untuk sapaan",
+                "Buat perintah untuk bot asisten dari teks atau pesan yang dibalas. Isian, tombol, dan variasi sama seperti di `.save`. Pakai nama start untuk pesan sapaan",
                 add
             ),
-            cmd!(Owner, ["botcmds"], "", "Daftar command bot asisten", list),
-            cmd!(Owner, ["delbotcmd"], "<nama>", "Hapus command bot asisten", remove),
+            cmd!(Owner, ["botcmds"], "", "Tampilkan daftar perintah bot asisten", list),
+            cmd!(Owner, ["delbotcmd"], "<nama>", "Hapus perintah bot asisten", remove),
             cmd!(
                 Owner,
                 ["share"],
                 "[kode]",
-                "Buat link untuk pesan atau file yang di-reply. Siapa pun yang punya linknya bisa mengambil. Kode yang sudah ada berarti menambah, sampai 10",
+                "Buat link untuk pesan atau file yang dibalas. Siapa pun yang punya link itu bisa mengambilnya. Kalau kodenya sudah ada, isinya ditambah, paling banyak 10",
                 share
             ),
-            cmd!(Owner, ["shares"], "", "Daftar link", shares),
-            cmd!(Owner, ["unshare"], "<kode>", "Matikan link", unshare),
+            cmd!(Owner, ["shares"], "", "Tampilkan daftar link", shares),
+            cmd!(Owner, ["unshare"], "<kode>", "Matikan sebuah link", unshare),
         ]
     }
     fn actions(&self) -> Vec<(&'static str, ActionFn)> {
@@ -60,7 +60,7 @@ fn bot(app: &App) -> Result<Arc<Assistant>> {
     app.assistant
         .get()
         .cloned()
-        .context("butuh bot asisten: isi bot_token di config.toml, caranya ada di README")
+        .context("perlu bot asisten. Isi bot_token di config.toml, caranya ada di README")
 }
 
 fn panel(app: &App, bot: &Assistant) -> View {
@@ -87,10 +87,10 @@ async fn switch(app: &App, bot: &Assistant, to: &str) -> Result<()> {
     if on && !bot.relays(app) {
         // Otherwise messages from other people would get lost.
         let hello =
-            View::html("📨 Pesan orang ke bot ini akan muncul di sini. Reply untuk menjawab.");
+            View::html("📨 Pesan orang ke bot ini akan muncul di sini. Balas untuk menjawab.");
         if let Err(e) = bot.tell_owner(app, &hello).await {
             tracing::warn!("{e:#}");
-            bail!("bot belum bisa menulis ke kamu: buka @{} dan tekan Start dulu", bot.username);
+            bail!("bot belum bisa menulis kepadamu. Buka @{}, lalu tekan Start", bot.username);
         }
     }
     app.store.set(&bot.ns(), "on", &on)
@@ -119,7 +119,7 @@ async fn ban(p: &Press) -> Result<Answer> {
 async fn capture(c: &Ctx, bot: &Assistant, text: &str) -> Result<Item> {
     let Some(r) = c.reply().await? else {
         if text.is_empty() {
-            bail!("tulis isinya, atau reply ke sebuah pesan");
+            bail!("isinya belum ada. Tulis setelah perintahnya, atau balas sebuah pesan");
         }
         return Ok(Item { html: esc(text), media: None });
     };
@@ -142,7 +142,7 @@ async fn add(c: &Ctx) -> Result<()> {
     let valid = (1..=32).contains(&name.len())
         && name.chars().all(|x| x.is_ascii_alphanumeric() || x == '_');
     if !valid {
-        bail!("nama command: 1-32 huruf, angka atau garis bawah");
+        bail!("nama perintah terdiri dari 1–32 huruf, angka, atau garis bawah");
     }
     if RESERVED.contains(&name.as_str()) {
         bail!("/{name} sudah dipakai bot untuk pemiliknya");
@@ -156,7 +156,7 @@ async fn add(c: &Ctx) -> Result<()> {
 /// The commands work without the list, so a failure is not the user's problem.
 async fn publish(c: &Ctx, bot: &Assistant) {
     if let Err(e) = bot.publish_commands(&c.app).await {
-        tracing::warn!("daftar command bot tidak bisa diperbarui: {e:#}");
+        tracing::warn!("daftar perintah bot tidak bisa diperbarui: {e:#}");
     }
 }
 
@@ -164,7 +164,7 @@ async fn list(c: &Ctx) -> Result<()> {
     let bot = bot(&c.app)?;
     let names = c.app.store.keys(&bot.ns_commands());
     if names.is_empty() {
-        return c.say("Bot asisten belum punya command").await;
+        return c.say("Bot asisten belum punya perintah").await;
     }
     let names = names.iter().map(|n| code(format!("/{n}")));
     c.show(Text::new().title(format!("Command @{}", bot.username)).items(names)).await
@@ -174,7 +174,7 @@ async fn remove(c: &Ctx) -> Result<()> {
     let bot = bot(&c.app)?;
     let name = c.args.trim_start_matches('/').to_lowercase();
     if !c.app.store.remove(&bot.ns_commands(), &name)? {
-        bail!("tidak ada command /{name}");
+        bail!("tidak ada perintah /{name}");
     }
     publish(c, &bot).await;
     c.say(format!("🗑 /{} dihapus", esc(&name))).await
@@ -200,7 +200,7 @@ async fn share(c: &Ctx) -> Result<()> {
     let valid =
         code.len() <= 64 && code.chars().all(|x| x.is_ascii_alphanumeric() || x == '_' || x == '-');
     if !valid {
-        bail!("kode: paling banyak 64 huruf, angka, - atau _");
+        bail!("kode terdiri dari paling banyak 64 huruf, angka, - atau _");
     }
     c.need_reply().await?;
     let ns = bot.ns_shares();
@@ -248,5 +248,5 @@ async fn unshare(c: &Ctx) -> Result<()> {
     if !c.app.store.remove(&bot.ns_shares(), code)? {
         bail!("tidak ada link dengan kode itu");
     }
-    c.say("🗑 Link dimatikan. Yang sudah mengambil filenya tetap punya.").await
+    c.say("🗑 Link dimatikan. Orang yang sudah mengambil filenya tetap memilikinya.").await
 }

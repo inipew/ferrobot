@@ -12,7 +12,7 @@ use crate::ctx::{Ctx, peer_name};
 use crate::dispatch::explain;
 use crate::plugin::{Command, Plugin};
 use crate::script::{Ask, Output, Request};
-use crate::ui::{Text, code, raw};
+use crate::ui::{Text, code, prose, raw};
 use crate::util::esc;
 
 const MAX_SCRIPT: usize = 256 * 1024;
@@ -47,24 +47,24 @@ impl Plugin for ScriptPlugin {
                 Owner,
                 ["eval", "calc"],
                 "<kode>",
-                "Jalankan ekspresi Rhai, misalnya 2 ** 10",
+                "Hitung sesuatu, misalnya `.calc 10 / 4`, atau jalankan kode Rhai",
                 eval
             ),
             cmd!(
                 Owner,
                 ["install"],
                 "",
-                "Pasang file .rhai yang di-reply sebagai command",
+                "Pasang file .rhai yang dibalas sebagai perintah baru",
                 install
             ),
             cmd!(
                 Owner,
                 ["paket"],
-                "[nama ... | semua]",
-                "Script siap pakai: font, azan, kamus, dan lainnya. Tanpa argumen: daftarnya",
+                "[nama ... | semua | perbarui]",
+                "Pasang skrip siap pakai, seperti font, azan, dan kamus. Tanpa nama, daftarnya ditampilkan. Dengan perbarui, skrip yang sudah terpasang diganti dengan versi terbaru",
                 package
             ),
-            cmd!(Owner, ["uninstall"], "<nama>", "Hapus script", uninstall),
+            cmd!(Owner, ["uninstall"], "<nama>", "Hapus sebuah skrip", uninstall),
             cmd!(Owner, ["reload"], "", "Baca ulang folder scripts", reload),
         ]
     }
@@ -105,9 +105,9 @@ pub async fn run_script(c: &Ctx, name: &str) -> Result<()> {
                 Ask::Get(..) if requests >= MAX_REQUESTS => {
                     Err(format!("terlalu banyak permintaan internet, maksimal {MAX_REQUESTS}"))
                 }
-                Ask::Get(url, query) => {
+                Ask::Get(url, query, also) => {
                     requests += 1;
-                    c.app.web.fetch(&url, &query, &hosts).await.map_err(|e| format!("{e:#}"))
+                    c.app.web.fetch(&url, &query, &hosts, also).await.map_err(|e| format!("{e:#}"))
                 }
             };
             let _ = answer.send(done);
@@ -119,10 +119,10 @@ pub async fn run_script(c: &Ctx, name: &str) -> Result<()> {
     };
     let both = async { tokio::join!(c.app.scripts.run(name, m, Some(tx)), serve).0 };
     let out =
-        tokio::time::timeout(MAX_TIME, both).await.context("script berjalan terlalu lama")??;
+        tokio::time::timeout(MAX_TIME, both).await.context("skrip berjalan terlalu lama")??;
     match out {
         None => c.delete_command().await,
-        Some(o) if o.text.trim().is_empty() => bail!("script tidak menghasilkan teks"),
+        Some(o) if o.text.trim().is_empty() => bail!("skrip tidak menghasilkan teks"),
         Some(o) => say(c, &o).await,
     }
 }
@@ -144,36 +144,75 @@ async fn package(c: &Ctx) -> Result<()> {
     let p = c.app.config.prefix;
     if c.args.is_empty() {
         let lines = BUNDLED.iter().map(|(name, src)| {
-            let mark = if c.app.scripts.has(name) { "✅ " } else { "" };
-            let help = src.lines().next().unwrap_or_default().trim_start_matches("//!").trim();
-            raw(format!("{mark}{}: {}", code(*name), esc(help)))
+            let mark = match c.app.scripts.source(name) {
+                None => "",
+                Some(own) if own == *src => "✅ ",
+                Some(_) => "🔄 ",
+            };
+            let help = src.lines().next().unwrap_or_default().trim_start_matches("//!");
+            raw(format!("{mark}{}: {}", code(*name), prose(help, p)))
         });
         let text = Text::new()
-            .title("📦 Paket script")
+            .title("📦 Paket skrip")
             .items(lines)
-            .hint(format!("Pasang: {p}paket font azan, atau {p}paket semua"));
+            .blank()
+            .line("✅ sudah terpasang, 🔄 terpasang tetapi berbeda dari versi di sini.")
+            .line(prose(
+                "pasang dengan `.paket font azan`, atau `.paket semua`. Perbarui yang berbeda \
+                 dengan `.paket perbarui`",
+                p,
+            ));
         return c.show(text).await;
     }
-    let all = c.args == "semua";
-    let names: Vec<_> = match all {
-        true => BUNDLED.iter().map(|x| x.0).collect(),
+    let (all, renew) = (c.args == "semua", c.args == "perbarui");
+    let names: Vec<_> = match all || renew {
+        true => BUNDLED.iter().map(|x| x.0).filter(|n| all || c.app.scripts.has(n)).collect(),
         false => c.args.split_whitespace().collect(),
     };
     // All known before any is installed.
     let mut wanted = vec![];
     for n in names {
         let found = BUNDLED.iter().find(|x| x.0 == n.trim_start_matches(p));
-        wanted.push(found.with_context(|| format!("tidak ada {n} di paket"))?);
+        wanted.push(found.with_context(|| format!("tidak ada skrip {n} di paket"))?);
     }
-    let mut text = Text::new().title("📦 Terpasang");
+    let (mut new, mut changed, mut other) = (vec![], vec![], false);
     for (name, src) in wanted {
-        // The owner may have changed theirs; asking for it by name means replacing it.
-        if all && c.app.scripts.has(name) {
-            text = text.item(raw(format!("{} (sudah ada, tidak diubah)", code(*name))));
-            continue;
+        let own = c.app.scripts.source(name);
+        // After installing: only then is known what it may reach.
+        let line = || raw(format!("{} {}", code(format!("{p}{name}")), access(c, name)));
+        match own {
+            Some(own) if own == *src => {
+                if !renew && !all {
+                    new.push(line());
+                }
+            }
+            // The owner may have changed theirs; that takes asking for it.
+            Some(_) if all => other = true,
+            Some(_) => {
+                c.app.scripts.replace(name, src)?;
+                changed.push(line());
+            }
+            None => {
+                c.app.scripts.install(name, src)?;
+                new.push(line());
+            }
         }
-        c.app.scripts.install(name, src)?;
-        text = text.item(raw(format!("{} {}", code(format!("{p}{name}")), access(c, name))));
+    }
+    if new.is_empty() && changed.is_empty() && !other {
+        return c.say("✅ Semua skrip dari paket sudah versi terbaru").await;
+    }
+    let mut text = Text::new();
+    if !new.is_empty() {
+        text = text.section("📦 Terpasang").items(new);
+    }
+    if !changed.is_empty() {
+        text = text.section("🔄 Diperbarui").items(changed);
+        text = text.hint("Versi sebelumnya disimpan di folder scripts dengan akhiran .bak.");
+    }
+    if other {
+        let how = "sebagian skripmu berbeda dari paket dan tidak diubah. Perbarui dengan \
+                   `.paket perbarui`";
+        text = text.blank().line(prose(how, p));
     }
     c.show(text).await
 }
@@ -193,17 +232,17 @@ async fn eval(c: &Ctx) -> Result<()> {
 
 async fn install(c: &Ctx) -> Result<()> {
     let m = c.need_reply().await?;
-    let Some(Media::Document(doc)) = m.media() else { bail!("reply ke file .rhai") };
+    let Some(Media::Document(doc)) = m.media() else { bail!("balas pesan yang berisi file .rhai") };
     let name = doc
         .name()
         .and_then(|n| n.strip_suffix(".rhai"))
-        .context("reply ke file .rhai")?
+        .context("balas pesan yang berisi file .rhai")?
         .to_lowercase();
     if c.app.is_reserved(&name) {
-        bail!("{name} bentrok dengan command bawaan");
+        bail!("{name} sudah dipakai sebagai perintah bawaan");
     }
     if doc.size().is_none_or(|s| s > MAX_SCRIPT) {
-        bail!("script terlalu besar");
+        bail!("skrip terlalu besar");
     }
     let src = fetch(c, &doc, MAX_SCRIPT).await?;
     let src = String::from_utf8(src).context("file itu bukan teks UTF-8")?;
@@ -223,7 +262,7 @@ async fn uninstall(c: &Ctx) -> Result<()> {
 
 async fn reload(c: &Ctx) -> Result<()> {
     let (n, errors) = c.app.scripts.reload(|n| c.app.is_reserved(n))?;
-    let mut out = format!("🧩 {n} script dimuat");
+    let mut out = format!("🧩 {n} skrip dimuat");
     for e in errors {
         write!(out, "\n⚠️ {}", esc(&e))?;
     }

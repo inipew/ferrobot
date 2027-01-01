@@ -16,7 +16,7 @@ pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// What to tell the user after a panic. The details are in the log.
-pub const PANICKED: &str = "ada kesalahan di dalam bot. Rinciannya di `.logs`";
+pub const PANICKED: &str = "ada kesalahan di dalam bot. Rinciannya ada di `.logs`";
 
 /// Runs to the end, or returns `None` if it panics: one mistake in one place must not take
 /// anything else with it, nor leave the user without an answer.

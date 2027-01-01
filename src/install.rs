@@ -227,7 +227,7 @@ pub fn uninstall() -> Result<()> {
     std::fs::remove_file(UNIT)?;
     systemctl(&["daemon-reload"])?;
     println!(
-        "✅ Service dihapus.\n\nLogin, config dan data masih ada di {HOME}. Kalau tidak dipakai lagi:\n\
+        "✅ Service dihapus.\n\nLogin, config, dan data masih ada di {HOME}. Kalau tidak dipakai lagi:\n\
          \x20 cd {HOME} && ./ferrobot logout    # mengakhiri sesi di Telegram\n\
          \x20 rm -r {HOME} && userdel {SERVICE}"
     );

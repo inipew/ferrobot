@@ -372,7 +372,7 @@ impl Plugin for Captcha {
             Owner,
             ["captcha"],
             "[on|off] [3m]",
-            "Anggota baru di grup ini dibisukan sampai menekan gambar yang benar, atau dikeluarkan setelah waktunya habis. Butuh bot asisten",
+            "Bisukan anggota baru sampai dia menekan gambar yang benar. Kalau waktunya habis, dia dikeluarkan. Perlu bot asisten",
             captcha
         )]
     }
@@ -473,12 +473,12 @@ async fn press(p: &Press) -> Result<Answer> {
         if w.tries < TRIES {
             app.store.set(WAIT, id, &w)?;
             let left = TRIES - w.tries;
-            return Ok(Answer::Alert(format!("❌ Bukan itu. Sisa kesempatan: {left}")));
+            return Ok(Answer::Alert(format!("❌ Bukan yang itu. Sisa kesempatan: {left}")));
         }
         if claim(app, &w)? {
             throw_out(app, &w, "salah menjawab").await?;
         }
-        return Ok(Answer::Toast("❌ Salah. Kamu bisa gabung lagi untuk mencoba.".into()));
+        return Ok(Answer::Toast("❌ Salah. Gabung lagi kalau mau mencoba sekali lagi.".into()));
     }
     if claim(app, &w)?
         && let Err(e) = let_in(app, &w).await
@@ -501,7 +501,8 @@ async fn captcha(c: &Ctx) -> Result<()> {
             "off" => on = false,
             w => {
                 let d = parse_duration(w).map(|d| d.as_secs()).filter(|n| (60..=3600).contains(n));
-                secs = d.context("contoh: captcha on 3m, antara 1m dan 1h")?;
+                secs =
+                    d.context("batas waktunya harus antara 1m dan 1h. Contoh: `.captcha on 3m`")?;
                 on = true;
             }
         }
@@ -511,15 +512,15 @@ async fn captcha(c: &Ctx) -> Result<()> {
         c.app.store.remove(NS, &group)?;
     } else if !c.args.is_empty() {
         if c.msg.peer_id().kind() != PeerKind::Channel {
-            bail!("grup biasa tidak mendukung ini, ubah dulu ke supergroup");
+            bail!("grup biasa tidak mendukung ini. Ubah dulu menjadi supergroup");
         }
         if c.app.assistant.get().is_none() {
-            bail!("butuh bot asisten: isi bot_token di config.toml, caranya ada di README");
+            bail!("perlu bot asisten. Isi bot_token di config.toml, caranya ada di README");
         }
         // The list is cached for an hour, and the owner may just have become admin.
         c.app.cache.forget_groups().await;
         if !c.app.managed_groups().await?.iter().any(|(g, _)| g.id == c.msg.peer_id()) {
-            bail!("kamu harus admin dengan hak ban di grup ini");
+            bail!("kamu harus menjadi admin dengan hak ban di grup ini");
         }
         let since = old.map_or_else(|| c.app.now().timestamp().as_second(), |r| r.since);
         c.app.store.set(NS, &group, &Rule { secs, since })?;

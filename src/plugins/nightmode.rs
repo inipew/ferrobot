@@ -87,7 +87,7 @@ impl Plugin for NightMode {
             Owner,
             ["nightmode"],
             "[23:00 06:00 | off]",
-            "Tutup grup ini tiap malam, lalu kembalikan izin semula paginya",
+            "Tutup grup ini tiap malam, lalu kembalikan izinnya seperti semula pada pagi hari",
             nightmode
         )]
     }
@@ -154,7 +154,7 @@ async fn nightmode(c: &Ctx) -> Result<()> {
         let to = parse_time(to)
             .context("jam selesainya tidak dikenali. Contoh: `.nightmode 23:00 06:00`")?;
         if from == to {
-            bail!("jam mulai dan selesai sama");
+            bail!("jam mulai dan jam selesai tidak boleh sama");
         }
         // Fails now rather than at night if the owner may not change permissions.
         let now = default_rights(&c.app, c.chat().await?).await?;
