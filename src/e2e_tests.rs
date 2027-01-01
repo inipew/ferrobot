@@ -2,9 +2,12 @@
 
 use std::io::Cursor;
 
+use grammers_client::tl;
+
 use crate::app::MARK;
 use crate::testserver::{
-    GROUP, LOG, ME, Server, document, in_group, in_topic, message, replying, sticker_attribute,
+    GROUP, LOG, ME, Server, document, in_group, in_topic, message, replying, rich,
+    sticker_attribute,
 };
 
 const BUDI: i64 = 200;
@@ -905,6 +908,103 @@ async fn antiflood_punishes_members_only() {
     assert!(w.banned[0].0 == BUDI && w.banned[0].1.send_messages && w.banned[0].1.until_date > 0);
     assert_eq!(w.sent.len(), 1);
     assert!(w.sent[0].1.contains("Budi di-mute 1h karena flood"));
+}
+
+const TABLE: &str = "| Kota | Suhu |\n|---|--:|\n| Medan | 31 |";
+
+fn rich_text(r: &tl::types::RichMessage) -> String {
+    format!("{:?}", r.blocks)
+}
+
+#[tokio::test]
+async fn rich_answers_come_from_whoever_may_send_them() {
+    let s = start().await.with_helper().await;
+    let command = format!(".rich # Cuaca\n\n{TABLE}");
+    // Without Premium the helper bot posts it, and the command goes.
+    s.full(message(1, ME, false, &command));
+    s.until("bot", |w| w.rich.len() == 1 && w.deleted == [1]).await;
+    // With Premium the command itself becomes the message.
+    s.app.me.premium.store(true, std::sync::atomic::Ordering::Relaxed);
+    s.full(message(2, ME, false, &command));
+    s.until("account", |w| w.rich.len() == 2).await;
+    {
+        let w = s.world.lock().unwrap();
+        assert_eq!((w.rich[0].0, w.rich[1].0), ("bot", "akun"));
+        for (_, r) in &w.rich {
+            let t = rich_text(r);
+            assert!(
+                t.contains("Heading1") && t.contains("Medan") && t.contains("\\u{2060}"),
+                "{t}"
+            );
+        }
+    }
+    // Where nobody may, it is normal text, and without a long wait.
+    s.world.lock().unwrap().no_rich = true;
+    let before = edits(&s);
+    s.full(message(3, ME, false, &command));
+    s.until("text", |w| w.edits.len() > before).await;
+    let w = s.world.lock().unwrap();
+    assert!(w.edits[before].ends_with("Cuaca\n\nKota   Suhu\nMedan  31"), "{:?}", w.edits);
+    assert_eq!(w.rich.len(), 2);
+    assert!(!s.app.me.premium.load(std::sync::atomic::Ordering::Relaxed));
+}
+
+#[tokio::test]
+async fn formatting_typed_in_the_app_is_kept() {
+    let s = start().await.with_helper().await;
+    let mut m = message(1, ME, false, ".rich # A\ntebal");
+    m.entities = Some(vec![tl::types::MessageEntityBold { offset: 10, length: 5 }.into()]);
+    s.full(m);
+    s.until("sent", |w| w.rich.len() == 1).await;
+    let t = rich_text(&s.world.lock().unwrap().rich[0].1);
+    assert!(t.contains("TextBold") && !t.contains("**"), "{t}");
+    s.full(message(2, ME, false, ".rich"));
+    s.until("usage", |w| w.edits.last().is_some_and(|e| e.contains(".rich # Judul"))).await;
+}
+
+#[tokio::test]
+async fn answers_with_tables_are_rich() {
+    let s = start().await.with_helper().await;
+    let answer = serde_json::json!({"choices": [{"message": {"content": TABLE}}]});
+    let (address, _) =
+        http(vec![("ai.contoh/v1/chat/completions", 200, serde_json::to_vec(&answer).unwrap())])
+            .await;
+    *s.app.web.reroute.lock().unwrap() = Some(address);
+    s.full(message(1, ME, false, ".ai cuaca?"));
+    s.until("rich", |w| w.rich.len() == 1 && w.deleted == [1]).await;
+    let t = rich_text(&s.world.lock().unwrap().rich[0].1);
+    assert!(t.contains("❓ cuaca?") && t.contains("🤖") && t.contains("Medan"), "{t}");
+}
+
+#[tokio::test]
+async fn rich_messages_do_not_slip_past_the_rules() {
+    let s = start().await;
+    in_group_command(&s, 1, ".blacklist judi").await;
+    s.full(rich(in_group(2, BUDI, "ayo main JUDI"), false));
+    s.until("removed", |w| w.deleted == [2]).await;
+    // The word is in the part that Telegram leaves out.
+    let whole = rich(in_group(3, BUDI, "panjang lalu judi"), false);
+    s.world.lock().unwrap().whole = Some(whole.into());
+    s.full(rich(in_group(3, BUDI, "panjang"), true));
+    s.until("removed as well", |w| w.deleted == [2, 3]).await;
+    s.full(rich(in_group(4, BUDI, "halo"), false));
+    s.settle().await;
+    assert_eq!(s.world.lock().unwrap().deleted, [2, 3]);
+}
+
+#[tokio::test]
+async fn rich_messages_are_read_but_never_run() {
+    let s = start().await;
+    command(&s, 1, ".filter halo | hai juga").await;
+    let before = edits(&s);
+    s.full(rich(message(2, ME, false, ".ping"), false));
+    s.settle().await;
+    assert_eq!(edits(&s), before);
+    s.full(rich(message(3, ME, false, "isi catatan"), false));
+    s.full(replying(message(4, ME, false, ".save c"), 3));
+    s.until("saved", |w| w.edits.len() > before).await;
+    let saved: serde_json::Value = s.app.store.get("notes", "c").unwrap();
+    assert_eq!(saved["html"], "<b>isi catatan</b>");
 }
 
 #[tokio::test]

@@ -29,6 +29,38 @@ fn tags(e: &E) -> Option<(String, &'static str)> {
 /// Text and formatting of a message as HTML. The one in grammers does not escape the text, so
 /// `a < b` or a literal `<b>` would come back as something else.
 pub fn to_html(text: &str, entities: &[E]) -> String {
+    weave(text, entities, tags, |c, out| match c {
+        '&' => out.push_str("&amp;"),
+        '<' => out.push_str("&lt;"),
+        '>' => out.push_str("&gt;"),
+        c => out.push(c),
+    })
+}
+
+/// The Markdown someone typed. Telegram's apps turn parts of it, like `**bold**`, into
+/// formatting before the message is sent; this puts the signs back.
+pub fn to_markdown(text: &str, entities: &[E]) -> String {
+    let signs = |e: &E| {
+        let same = |s: &'static str| Some((s.to_string(), s.to_string()));
+        match e {
+            E::Bold(_) => same("**"),
+            E::Italic(_) => same("*"),
+            E::Strike(_) => same("~~"),
+            E::Code(_) => same("`"),
+            E::Pre(p) => Some((format!("\n```{}\n", p.language), "\n```\n".into())),
+            E::TextUrl(u) => Some(("[".into(), format!("]({})", u.url))),
+            _ => None,
+        }
+    };
+    weave(text, entities, signs, |c, out| out.push(c))
+}
+
+fn weave<S: AsRef<str>>(
+    text: &str,
+    entities: &[E],
+    tags: impl Fn(&E) -> Option<(String, S)>,
+    put: impl Fn(char, &mut String),
+) -> String {
     let mut spans: Vec<_> = entities
         .iter()
         .filter(|e| e.length() > 0)
@@ -49,17 +81,12 @@ pub fn to_html(text: &str, entities: &[E]) -> String {
                 .collect();
             // Closed down to what stays the same, so that tags are always properly nested.
             let same = open.iter().zip(&wanted).take_while(|(a, b)| a == b).count();
-            open.drain(same..).rev().for_each(|i| out.push_str(spans[i].2.1));
+            open.drain(same..).rev().for_each(|i| out.push_str(spans[i].2.1.as_ref()));
             wanted[same..].iter().for_each(|i| out.push_str(&spans[*i].2.0));
             open = wanted;
         }
         if let Some(c) = c {
-            match c {
-                '&' => out.push_str("&amp;"),
-                '<' => out.push_str("&lt;"),
-                '>' => out.push_str("&gt;"),
-                c => out.push(c),
-            }
+            put(c, &mut out);
             at += c.len_utf16() as i32;
         }
     }
@@ -87,6 +114,17 @@ mod tests {
         ] {
             assert_eq!(back(s), s);
         }
+    }
+
+    #[test]
+    fn typed_markdown_comes_back() {
+        let (text, entities) = parse_html_message(
+            "# A\n<b>x</b> &lt; <i>y</i> <a href=\"https://a.b\">t</a>\n<pre><code class=\"language-rust\">1;</code></pre>",
+        );
+        assert_eq!(
+            to_markdown(&text, &entities),
+            "# A\n**x** < *y* [t](https://a.b)\n\n```rust\n1;\n```\n"
+        );
     }
 
     #[test]

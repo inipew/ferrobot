@@ -108,6 +108,12 @@ pub struct World {
     inline: Option<tl::types::InputBotInlineResult>,
     /// Buttons of every non-empty answer to an inline query.
     pub inline_results: Vec<Buttons>,
+    /// Rich messages by who sent them: "akun" or "bot".
+    pub rich: Vec<(&'static str, tl::types::RichMessage)>,
+    /// Refuses rich messages, as an account without Premium or a picky server would.
+    pub no_rich: bool,
+    /// Complete content of rich messages that were delivered in part.
+    pub whole: Option<tl::enums::Message>,
     waiting: Option<i64>,
     to_user: Option<mpsc::UnboundedSender<Vec<u8>>>,
     to_bot: Option<mpsc::UnboundedSender<Vec<u8>>>,
@@ -252,6 +258,23 @@ pub fn message(id: i32, chat: i64, out: bool, text: &str) -> tl::types::Message 
         tl::enums::Message::Message(m) => m,
         _ => unreachable!(),
     }
+}
+
+/// What the server makes of rich content.
+fn stored(x: tl::enums::InputRichMessage) -> tl::types::RichMessage {
+    let tl::enums::InputRichMessage::Message(x) = x else { panic!("{x:?}") };
+    let (photos, documents) = (vec![], vec![]);
+    tl::types::RichMessage { rtl: false, part: false, blocks: x.blocks, photos, documents }
+}
+
+/// The message with its text as rich content instead.
+pub fn rich(mut m: tl::types::Message, part: bool) -> tl::types::Message {
+    let text = tl::types::TextPlain { text: std::mem::take(&mut m.message) }.into();
+    let blocks = vec![tl::types::PageBlockHeading1 { text }.into()];
+    let (photos, documents) = (vec![], vec![]);
+    let all = tl::types::RichMessage { rtl: false, part, blocks, photos, documents };
+    m.rich_message = Some(all.into());
+    m
 }
 
 /// A service message in the group.
@@ -697,6 +720,13 @@ impl World {
             }
             f::messages::EditMessage::CONSTRUCTOR_ID => {
                 let r = call!(f::messages::EditMessage);
+                if let Some(x) = r.rich_message {
+                    if self.no_rich {
+                        return Err("PREMIUM_ACCOUNT_REQUIRED");
+                    }
+                    self.rich.push(("akun", stored(x)));
+                    return Ok(no_updates());
+                }
                 let text = r.message.unwrap_or_default();
                 if let Some(m) = self.messages.get_mut(&r.id) {
                     m.message = text.clone();
@@ -864,14 +894,16 @@ impl World {
             f::messages::SetInlineBotResults::CONSTRUCTOR_ID => {
                 assert!(bot);
                 let r = call!(f::messages::SetInlineBotResults);
+                if self.no_rich && !r.results.is_empty() {
+                    return Err("RICH_MESSAGE_INVALID");
+                }
                 self.inline = r.results.into_iter().next().map(|x| match x {
                     tl::enums::InputBotInlineResult::Result(x) => x,
                     other => panic!("{other:?}"),
                 });
-                if let Some(x) = &self.inline {
-                    let tl::enums::InputBotInlineMessage::Text(t) = &x.send_message else {
-                        panic!()
-                    };
+                if let Some(x) = &self.inline
+                    && let tl::enums::InputBotInlineMessage::Text(t) = &x.send_message
+                {
                     self.inline_results.push(buttons(t.reply_markup.clone()));
                 }
                 if let Some(req) = self.waiting.take() {
@@ -916,11 +948,19 @@ impl World {
                 let r = call!(f::messages::SendInlineBotResult);
                 let x = self.inline.take().unwrap();
                 assert_eq!(x.id, r.id);
-                let tl::enums::InputBotInlineMessage::Text(t) = x.send_message else { panic!() };
                 let to = Self::peer(&r.peer);
                 self.last_id += 1;
-                self.messages.insert(self.last_id, message(self.last_id, to, true, &t.message));
-                self.shown.push((to, t.message, buttons(t.reply_markup)));
+                match x.send_message {
+                    tl::enums::InputBotInlineMessage::Text(t) => {
+                        let m = message(self.last_id, to, true, &t.message);
+                        self.messages.insert(self.last_id, m);
+                        self.shown.push((to, t.message, buttons(t.reply_markup)));
+                    }
+                    tl::enums::InputBotInlineMessage::RichMessage(t) => {
+                        self.rich.push(("bot", stored(t.rich_message)));
+                    }
+                    other => panic!("{other:?}"),
+                }
                 let id = tl::types::UpdateMessageId { id: self.last_id, random_id: r.random_id };
                 Ok(tl::enums::Updates::Updates(tl::types::Updates {
                     updates: vec![id.into()],
@@ -930,6 +970,15 @@ impl World {
                     seq: 0,
                 })
                 .to_bytes())
+            }
+            f::messages::GetRichMessage::CONSTRUCTOR_ID => {
+                let messages = self.whole.iter().cloned().collect();
+                Ok(bytes(&tl::enums::messages::Messages::Messages(tl::types::messages::Messages {
+                    messages,
+                    topics: vec![],
+                    chats: vec![],
+                    users: vec![],
+                })))
             }
             f::messages::EditInlineBotMessage::CONSTRUCTOR_ID => {
                 assert!(bot);
@@ -1300,7 +1349,7 @@ impl Server {
         assert!(client.is_authorized().await.unwrap());
         let id = PeerId::user(ME).unwrap();
         let peer = session.peer_ref(id).await.unwrap().unwrap();
-        let me = Me { id, name: "Pew".into(), peer };
+        let me = Me { id, name: "Pew".into(), peer, premium: false.into() };
         let (control, commands) = mpsc::channel(1);
         let mut app = App::new(client.clone(), session, config, me, control).unwrap();
         // Never the test program itself.

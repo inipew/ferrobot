@@ -13,7 +13,7 @@ use crate::cmd;
 use crate::ctx::{Ctx, peer_name, reply_id_of};
 use crate::draw::{self, Look, Quote};
 use crate::plugin::{Command, Plugin};
-use crate::ui::{Text, code, truncate};
+use crate::ui::{Text, code, flatten, truncate};
 
 const MAX_IMAGE: usize = 20 * 1024 * 1024;
 const MAX_QUOTES: usize = 10;
@@ -157,7 +157,7 @@ async fn quote(c: &Ctx) -> Result<()> {
                 break;
             }
             if m.action().is_none() {
-                later.push(m);
+                later.push(flatten(m));
             }
         }
         messages.extend(later.into_iter().rev().take(count - 1));
@@ -193,6 +193,7 @@ async fn quote(c: &Ctx) -> Result<()> {
         let reply = match reply_id_of(m) {
             Some(_) => match m.get_reply().await {
                 Ok(Some(r)) => {
+                    let r = flatten(r);
                     let text =
                         if r.text().is_empty() { kind_of(&r).into() } else { r.text().into() };
                     Some((author(c, &r).await?.0, text))

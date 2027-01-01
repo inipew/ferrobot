@@ -26,7 +26,7 @@ use crate::link;
 use crate::plugin::{Answer, Press};
 use crate::plugins::whisper;
 use crate::session::FileSession;
-use crate::ui::{CLOSE, View, plain, truncate};
+use crate::ui::{CLOSE, View, flatten, plain, truncate};
 use crate::util::{PANICKED, caught, lock};
 
 /// How long the bot has for an answer, which normally takes a fraction of this.
@@ -164,7 +164,7 @@ async fn on_update(app: Arc<App>, bot: Arc<Assistant>, u: Update, turn: u64) {
     let done = match u {
         Update::InlineQuery(q) => bot.on_query(&app, q, turn).await,
         Update::CallbackQuery(q) => bot.on_press(app, q).await,
-        Update::NewMessage(m) => bot.on_message(&app, &m).await,
+        Update::NewMessage(m) => bot.on_message(&app, &flatten(m.into_inner())).await,
         _ => Ok(()),
     };
     if let Err(e) = done {
@@ -309,11 +309,25 @@ impl Assistant {
         let results = match view {
             Some(v) => {
                 let title = truncate(&plain(&v.html), 60);
-                vec![Article::new(title, message(app, &v)?)]
+                let mut a = Article::new(title, message(app, &v)?);
+                if let Some(rich) = &v.rich {
+                    a.raw.send_message = tl::types::InputBotInlineMessageRichMessage {
+                        reply_markup: v.keys.markup()?.map(|k| k.raw),
+                        rich_message: rich.input(),
+                    }
+                    .into();
+                }
+                vec![a]
             }
             None => vec![],
         };
-        Ok(q.answer(results).private().cache_time(0).send().await?)
+        let some = !results.is_empty();
+        let sent = q.answer(results).private().cache_time(0).send().await;
+        if some && sent.is_err() {
+            // Else the account would wait for an answer that never comes.
+            q.answer(Vec::<Article>::new()).private().cache_time(0).send().await?;
+        }
+        Ok(sent?)
     }
 
     async fn on_press(&self, app: Arc<App>, q: CallbackQuery) -> Result<()> {

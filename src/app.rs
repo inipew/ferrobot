@@ -1,5 +1,7 @@
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -21,7 +23,7 @@ use crate::script::Scripts;
 use crate::session::FileSession;
 use crate::store::Store;
 use crate::tasks::Tasks;
-use crate::ui::View;
+use crate::ui::{View, complete, is_partial};
 use crate::util::lock;
 use crate::web::Web;
 
@@ -48,6 +50,8 @@ pub struct Me {
     /// Saved Messages. Always this, never `PeerId::self_user()`: that placeholder has a
     /// different ID, so grammers would not find messages and details fetched with it.
     pub peer: PeerRef,
+    /// Premium accounts may send rich messages themselves.
+    pub premium: AtomicBool,
 }
 
 pub struct App {
@@ -179,6 +183,37 @@ impl App {
             users.retain(|_, (_, at)| at.elapsed() < USER_TTL);
         }
         users.insert(u.id(), (u, Instant::now()));
+    }
+
+    /// The message with all of its content: Telegram delivers only the start of a long rich
+    /// message. If the rest is not to be had, that start has to do.
+    pub async fn whole<'a>(&self, m: &'a Message) -> Cow<'a, Message> {
+        if !is_partial(m) {
+            return Cow::Borrowed(m);
+        }
+        let fetch = async {
+            let peer = self.chat_of(m).await?.into();
+            let ask = tl::functions::messages::GetRichMessage { peer, id: m.id() };
+            use tl::enums::messages::Messages as M;
+            let found = match self.client.invoke(&ask).await? {
+                M::Messages(x) => x.messages,
+                M::Slice(x) => x.messages,
+                M::ChannelMessages(x) => x.messages,
+                M::NotModified(_) => vec![],
+            };
+            let rich = found.into_iter().find_map(|m| match m {
+                tl::enums::Message::Message(m) => m.rich_message,
+                _ => None,
+            });
+            rich.context("isinya tidak ada")
+        };
+        match fetch.await {
+            Ok(rich) => Cow::Owned(complete(m.clone(), rich)),
+            Err(e) => {
+                tracing::warn!("pesan panjang hanya terbaca sebagian: {e:#}");
+                Cow::Borrowed(m)
+            }
+        }
     }
 
     pub async fn refetch(&self, m: &Message) -> Result<Option<Message>> {

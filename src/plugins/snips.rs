@@ -70,6 +70,8 @@ impl Plugin for Snips {
             || !m.text().contains('$')
             || m.forward_header().is_some()
             || m.via_bot_id().is_some()
+            // The change would take away what makes it rich.
+            || m.rich_message().is_some()
         {
             return Ok(Flow::Continue);
         }

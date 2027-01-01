@@ -144,7 +144,7 @@ impl Guard {
         if r.words.is_empty() {
             return Ok(Flow::Continue);
         }
-        let text = m.text().to_lowercase();
+        let text = app.whole(m).await.text().to_lowercase();
         let Some(word) = r.words.iter().find(|w| matches(&text, w)) else {
             return Ok(Flow::Continue);
         };

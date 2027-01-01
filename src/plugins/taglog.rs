@@ -9,7 +9,7 @@ use super::pictures::kind_of;
 use crate::app::App;
 use crate::ctx::{Ctx, mention, peer_name, reply_id_of, split_first, topic_of};
 use crate::plugin::{ActionFn, Answer, Command, Event, Flow, Plugin, Press};
-use crate::ui::{Button, Keyboard, Text, View, b, code, raw, truncate};
+use crate::ui::{Button, Keyboard, Text, View, b, code, flatten, raw, truncate};
 use crate::util::esc;
 use crate::{action, cmd, when};
 
@@ -58,7 +58,7 @@ impl Plugin for TagLog {
         }
         // Being answered counts as a mention too, and what was answered explains the message.
         let mine = match reply_id_of(m) {
-            Some(_) => m.get_reply().await.ok().flatten().filter(|r| app.is_mine(r)),
+            Some(_) => m.get_reply().await.ok().flatten().map(flatten).filter(|r| app.is_mine(r)),
             None => None,
         };
         app.log_view(&card(app, m, user.as_ref(), mine.as_ref())).await?;

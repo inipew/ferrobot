@@ -68,7 +68,10 @@ impl Plugin for Filters {
             return Ok(Flow::Continue);
         }
         let ns = ns(&ev.msg.peer_id().to_string());
-        let text = ev.msg.text().to_lowercase();
+        if ev.app.store.is_empty(&ns) {
+            return Ok(Flow::Continue);
+        }
+        let text = ev.app.whole(ev.msg).await.text().to_lowercase();
         let Some(key) = ev.app.store.find(&ns, |k| matches(&text, k)) else {
             return Ok(Flow::Continue);
         };

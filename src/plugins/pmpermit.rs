@@ -15,7 +15,7 @@ use super::{afk, content::Content};
 use crate::app::{App, MARK};
 use crate::ctx::{Ctx, Target, mention, peer_name, split_first};
 use crate::plugin::{ActionFn, Answer, Command, Event, Flow, Plugin, Press, parse_command};
-use crate::ui::{Button, Keyboard, Text, View, raw};
+use crate::ui::{Button, Keyboard, Text, View, flatten, raw};
 use crate::util::{Turns, esc, fill, lock};
 use crate::{action, cmd};
 
@@ -94,7 +94,8 @@ fn known_reason(app: &App, u: &User) -> Option<String> {
 async fn has_history(app: &App, chat: PeerRef) -> Result<bool> {
     let mut it = app.client.search_messages(chat).sent_by_self().limit(20);
     while let Some(m) = it.next().await? {
-        let own_words = !m.text().starts_with(MARK)
+        let m = flatten(m);
+        let own_words = !m.text().contains(MARK)
             && parse_command(m.text(), app.config.prefix).is_none()
             && m.action().is_none();
         if own_words {

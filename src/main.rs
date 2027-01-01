@@ -238,7 +238,9 @@ async fn connected(
         .await
         .map_err(|e| anyhow!("{e}"))?
         .unwrap_or_else(|| user.id().to_ambient_ref());
-    let me = Me { id: user.id(), name: user.full_name(), peer };
+    let premium =
+        matches!(&user.raw, grammers_client::tl::enums::User::User(u) if u.premium).into();
+    let me = Me { id: user.id(), name: user.full_name(), peer, premium };
     if user.is_bot() {
         bail!("ini akun bot; userbot butuh akun user biasa");
     }

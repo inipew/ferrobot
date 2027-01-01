@@ -1,5 +1,6 @@
 use std::io::Cursor;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use grammers_client::message::{InputMessage, Message};
@@ -9,8 +10,8 @@ use grammers_client::{InvocationError, tl};
 use grammers_session::types::{PeerId, PeerKind, PeerRef};
 use tokio::sync::{Mutex, OnceCell};
 
-use crate::app::{App, guard};
-use crate::ui::{View, to_html};
+use crate::app::{App, MARK, guard};
+use crate::ui::{Rich, View, flatten, to_html};
 use crate::util::{MAX_MESSAGE, esc, lock, utf16_len};
 
 /// Everything a command handler needs.
@@ -107,7 +108,11 @@ impl Ctx {
             return Ok(None);
         }
         // Many commands ask for it more than once, and each time would be a request.
-        Ok(self.replied.get_or_try_init(|| self.msg.get_reply()).await?.clone())
+        let get = async || match self.msg.get_reply().await? {
+            Some(m) => Ok::<_, anyhow::Error>(Some(self.app.whole(&flatten(m)).await.into_owned())),
+            None => Ok(None),
+        };
+        Ok(self.replied.get_or_try_init(get).await?.clone())
     }
 
     pub async fn need_reply(&self) -> Result<Message> {
@@ -195,6 +200,58 @@ impl Ctx {
             }
         }
         self.say(view.as_text()).await
+    }
+
+    /// Shows a rich message: from the account itself with Premium, else through the helper bot.
+    /// Where neither works, the same content is shown as normal text.
+    pub async fn show_rich(&self, rich: Rich) -> Result<()> {
+        let html = rich.html();
+        if !self.mine || !rich.fits() {
+            return self.say(html).await;
+        }
+        let rich = rich.marked(MARK);
+        let chat = self.chat().await?;
+        if self.app.me.premium.load(Ordering::Relaxed) {
+            // The one in grammers leaves the rich content out.
+            let edit = tl::functions::messages::EditMessage {
+                no_webpage: true,
+                invert_media: false,
+                peer: chat.into(),
+                id: self.msg.id(),
+                message: None,
+                media: None,
+                reply_markup: None,
+                entities: None,
+                schedule_date: None,
+                schedule_repeat_period: None,
+                quick_reply_shortcut_id: None,
+                rich_message: Some(rich.input()),
+            };
+            match self.app.client.invoke(&edit).await {
+                Ok(_) => {
+                    *lock(&self.shown) = None;
+                    return Ok(());
+                }
+                Err(e) => {
+                    if e.is("PREMIUM_ACCOUNT_REQUIRED") {
+                        self.app.me.premium.store(false, Ordering::Relaxed);
+                    }
+                    tracing::warn!("akun tidak bisa mengirim pesan rich: {e}");
+                }
+            }
+        }
+        if let Some(bot) = self.app.assistant.get() {
+            match bot.show(&self.app, chat, self.anchor(), &View::rich(rich)).await {
+                Ok(_) => {
+                    *lock(&self.shown) = None;
+                    return self.delete_command().await;
+                }
+                Err(e) => tracing::warn!("bot asisten tidak bisa mengirim pesan rich: {e:#}"),
+            }
+        } else {
+            tracing::warn!("pesan rich butuh Telegram Premium atau bot asisten");
+        }
+        self.say(html).await
     }
 
     pub async fn send_text_file(&self, name: &str, text: &str) -> Result<()> {

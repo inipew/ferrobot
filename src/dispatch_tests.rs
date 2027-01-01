@@ -25,7 +25,7 @@ fn app(dir: &std::path::Path) -> Arc<App> {
     // The runner is dropped, so every request fails at once instead of going out.
     let client = Client::new(SenderPool::new(session.clone(), 1).handle);
     let id = PeerId::user(ME).unwrap();
-    let me = Me { id, name: "me".into(), peer: id.to_ambient_ref() };
+    let me = Me { id, name: "me".into(), peer: id.to_ambient_ref(), premium: false.into() };
     Arc::new(App::new(client, session, config, me, mpsc::channel(1).0).unwrap())
 }
 

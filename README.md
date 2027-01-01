@@ -119,7 +119,7 @@ Setiap orang dibatasi 20 pesan per menit. Mengganti `bot_token` ke bot lain bera
 | internet | `cuaca` `wiki` `kurs` `paste` `web` |
 | ytdlp | `yt` `song` `yts` `ytcookies` |
 | feeds | `rss` `feeds` `unrss` |
-| ai | `ai` |
+| ai | `ai` `rich` |
 | botpm | `botpm` `botcmd` `botcmds` `delbotcmd` `share` `shares` `unshare` |
 | misc | `id` `whois` `chatinfo` `tr` `react` `fsave` |
 | scripts | `eval` `paket` `install` `uninstall` `reload` |
@@ -332,6 +332,10 @@ Font bawaan di `assets/` (Open Sans, Noto Emoji) berlisensi OFL.
 - `.rss https://…/feed` di chat tujuan: artikel baru dikirim ke sana, dicek tiap 15 menit
 - `.ai`: isi bagian `[ai]` di config dengan layanan yang kompatibel dengan API OpenAI, atau model lokal.
   Pertanyaan dan pesan yang di-reply dikirim ke layanan itu.
+- `.rich`: pesan dengan judul, tabel, daftar centang, dan kutipan, ditulis dalam Markdown.
+  Jawaban `.ai` yang memuat judul atau tabel, atau yang sangat panjang, juga memakainya. Dikirim
+  langsung dari akunmu kalau Telegram Premium, kalau tidak lewat bot asisten. Kalau keduanya tidak
+  bisa, isinya tampil sebagai teks biasa.
 - `web_proxy` mengarahkan semua ini lewat proxy. `proxy` tetap khusus Telegram.
 
 ### yt-dlp

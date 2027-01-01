@@ -16,11 +16,13 @@
 mod entities;
 mod keys;
 mod markdown;
+mod rich;
 mod text;
 
-pub use entities::to_html;
+pub use entities::{to_html, to_markdown};
 pub use keys::{Button, CLOSE, Keyboard};
 pub use markdown::from_markdown;
+pub use rich::{Rich, complete, flatten, is_partial};
 pub use text::{Html, Text, b, code, i, link, plain, raw, truncate};
 
 /// A message with optional buttons.
@@ -30,6 +32,8 @@ pub struct View {
     pub keys: Keyboard,
     /// Shown instead of `html` where buttons are not possible.
     fallback: Option<String>,
+    /// Sent instead of `html` by the helper bot.
+    pub rich: Option<Rich>,
 }
 
 impl View {
@@ -39,6 +43,10 @@ impl View {
 
     pub fn html(html: impl Into<String>) -> Self {
         Self { html: html.into(), ..Self::default() }
+    }
+
+    pub fn rich(rich: Rich) -> Self {
+        Self { html: rich.html(), rich: Some(rich), ..Self::default() }
     }
 
     pub fn keys(mut self, keys: Keyboard) -> Self {
@@ -62,6 +70,7 @@ impl View {
             html: pages.swap_remove(page),
             keys: Keyboard::new().pager(route, arg, page, n),
             fallback: Some(text.html()),
+            rich: None,
         }
     }
 

@@ -12,6 +12,7 @@ use crate::app::{App, MARK};
 use crate::ctx::{Ctx, split_first};
 use crate::plugin::{Access, BoxFuture, Event, Flow, parse_command};
 use crate::tasks::Single;
+use crate::ui::flatten;
 use crate::util::{PANICKED, caught, esc, lock};
 
 pub const SUDO: &str = "sudo";
@@ -28,6 +29,7 @@ pub async fn on_update(app: Arc<App>, update: Update) {
 }
 
 pub async fn handle(app: Arc<App>, msg: Message) {
+    let msg = flatten(msg);
     let mine = app.is_mine(&msg);
     if automatic(&app, &msg, mine) {
         return;
@@ -51,7 +53,12 @@ pub async fn handle(app: Arc<App>, msg: Message) {
 /// message, and must not get past pmpermit, captcha and the group rules with it.
 fn automatic(app: &App, msg: &Message, mine: bool) -> bool {
     let ours = || mine || app.assistant.get().is_some_and(|b| Some(b.id) == msg.sender_id());
-    msg.text().starts_with(MARK) && ours()
+    // In a rich message, something like a bullet may come before it.
+    let marked = match msg.rich_message() {
+        Some(_) => msg.text().contains(MARK),
+        None => msg.text().starts_with(MARK),
+    };
+    marked && ours()
 }
 
 /// Lets the owner fix a mistyped command by editing it.
@@ -59,6 +66,7 @@ fn automatic(app: &App, msg: &Message, mine: bool) -> bool {
 /// Telegram also reports an "edit" when a link preview loads or someone reacts. The text is then
 /// the same as before, and running it again could repeat something like a ban or a download.
 async fn edited(app: Arc<App>, msg: Message) {
+    let msg = flatten(msg);
     let mine = app.is_mine(&msg);
     if msg.edit_hide() || automatic(&app, &msg, mine) {
         return;
@@ -95,7 +103,8 @@ struct Call {
 
 /// The command in a message, if its author may use it.
 fn find(app: &App, msg: &Message, mine: bool) -> Option<Call> {
-    if !may_command(msg) {
+    // Commands are typed. A rich message is a document, perhaps written by someone else.
+    if !may_command(msg) || msg.rich_message().is_some() {
         return None;
     }
     let (mut name, args) = parse_command(msg.text(), app.config.prefix)?;
