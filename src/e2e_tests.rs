@@ -1600,6 +1600,7 @@ async fn weather_wiki_currency_and_paste() {
         ("en.wikipedia.org/w/api.php", 200, json(serde_json::json!({"query": {"pages": [
             {"title": "Rust", "extract": "Rust is a <language>.", "fullurl": "https://en.wikipedia.org/wiki/Rust"}]}}))),
         ("api.frankfurter.dev/v2/rate/USD/IDR", 200, json(serde_json::json!({"date": "2026-12-31", "rate": 16500.5}))),
+        ("api.frankfurter.dev/v2/rate/USD/XYZ", 200, b"{}".to_vec()),
         ("api.frankfurter.dev/v2/rate/USD/ABC", 422, json(serde_json::json!({"status": 422, "message": "invalid currency: ABC"}))),
         ("paste.rs/", 201, b"https://paste.rs/abc\n".to_vec()),
     ]).await;
@@ -1619,6 +1620,7 @@ async fn weather_wiki_currency_and_paste() {
     last_edit(&s, 5, ".kurs usd ../", "tiga huruf").await;
     last_edit(&s, 6, ".paste rahasia\nbaris dua", "https://paste.rs/abc").await;
     assert!(log.lock().unwrap().last().unwrap().ends_with("rahasia\nbaris dua"));
+    last_edit(&s, 7, ".kurs usd xyz", "urs itu tidak tersedia").await;
 }
 
 #[tokio::test]

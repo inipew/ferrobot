@@ -339,6 +339,16 @@ async fn song(c: &Ctx) -> Result<()> {
     c.answer(msg.attribute(sound)).await
 }
 
+/// One result per line. One that cannot be read must not take the others with it.
+fn read_hits(out: &str) -> Vec<Hit> {
+    let read = |line: &str| {
+        serde_json::from_str(line)
+            .inspect_err(|e| tracing::warn!("hasil pencarian yt-dlp dilewati: {e}"))
+            .ok()
+    };
+    out.lines().filter_map(read).collect()
+}
+
 async fn search(c: &Ctx) -> Result<()> {
     if c.args.is_empty() {
         bail!("judulnya belum ditulis. Contoh: `.yts belajar rust`");
@@ -353,8 +363,7 @@ async fn search(c: &Ctx) -> Result<()> {
     }
     let mut text = Text::new().title(format!("🔎 {}", truncate(&c.args, 100)));
     let mut n = 0;
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
-        let hit: Hit = serde_json::from_str(line).context("jawaban yt-dlp tidak dikenali")?;
+    for hit in read_hits(&String::from_utf8_lossy(&out.stdout)) {
         let (Some(title), Some(url)) = (&hit.title, &hit.url) else { continue };
         n += 1;
         let time = hit.duration.map(|d| fmt_duration(Duration::from_secs_f64(d.max(0.0))));
@@ -421,6 +430,15 @@ mod tests {
             complaint("WARNING: a\nERROR: [x] Video unavailable\n"),
             "[x] Video unavailable"
         );
+    }
+
+    #[test]
+    fn unreadable_results_are_skipped() {
+        let hits = read_hits(
+            "{\"title\": \"a\", \"url\": \"u\"}\nlain\n{\"title\": 5}\n{\"title\": \"b\"}",
+        );
+        let titles: Vec<_> = hits.iter().map(|h| h.title.as_deref()).collect();
+        assert_eq!(titles, [Some("a"), Some("b")]);
     }
 
     #[test]

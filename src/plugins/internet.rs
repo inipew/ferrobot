@@ -130,8 +130,8 @@ struct Article {
 
 #[derive(Deserialize)]
 struct Rate {
-    rate: f64,
-    date: String,
+    rate: Option<f64>,
+    date: Option<String>,
 }
 
 /// Meaning of the WMO weather codes.
@@ -296,6 +296,8 @@ async fn currency(c: &Ctx) -> Result<()> {
     let (from, to) = (from.to_uppercase(), to.to_uppercase());
     let url = format!("https://api.frankfurter.dev/v2/rate/{from}/{to}");
     let Rate { rate, date } = c.app.web.json(&url, &[]).await?;
+    let rate = rate.context("kurs itu tidak tersedia")?;
+    let date = date.unwrap_or_default();
     let text = Text::new()
         .title(format!("💱 {} {from} = {} {to}", money(n), money(n * rate)))
         .line(format!("1 {from} = {} {to}", money(rate)))
